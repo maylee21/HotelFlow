@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# Виртуальное окружение
+.venv/
+venv/
+
+# Переменные окружения
+.env
+
+# Django
+*.log
+db.sqlite3
+
+# VS Code
+.vscode/
+
+# Windows
+Thumbs.db
