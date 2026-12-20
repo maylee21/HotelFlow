@@ -4,7 +4,7 @@ from django.contrib.auth.forms import (
     AuthenticationForm
 )
 
-from .models import User
+from .models import User, RoomType, Room
 
 
 class RegistrationForm(UserCreationForm):
@@ -38,3 +38,40 @@ class LoginForm(AuthenticationForm):
 
     def clean_username(self):
         return self.cleaned_data['username'].lower()
+
+class RoomTypeForm(forms.ModelForm):
+
+    class Meta:
+        model = RoomType
+        fields = ['name', 'capacity', 'description']
+
+        labels = {
+            'name': 'Название категории',
+            'capacity': 'Вместимость',
+            'description': 'Описание'
+        }
+
+
+class RoomForm(forms.ModelForm):
+
+    class Meta:
+        model = Room
+        fields = ['number', 'room_type', 'active']
+
+        labels = {
+            'number': 'Номер комнаты',
+            'room_type': 'Категория',
+            'active': 'В эксплуатации'
+        }
+
+
+class RoomStatusForm(forms.Form):
+
+    status = forms.ChoiceField(
+        label='Новый статус',
+        choices=[
+            (Room.Status.FREE, 'Свободен'),
+            (Room.Status.CLEANING, 'Уборка'),
+            (Room.Status.REPAIR, 'Ремонт')
+        ]
+    )

@@ -1,0 +1,69 @@
+{% extends 'hotel/base.html' %}
+
+{% block title %}Номер {{ room.number }} — HotelFlow{% endblock %}
+
+{% block content %}
+<section class="dashboard">
+
+    <h1>Номер {{ room.number }}</h1>
+
+    <p>Категория: {{ room.room_type.name }}</p>
+
+    <p>
+        Текущий статус:
+        <span class="status status-{{ room.status }}">
+            {{ room.get_status_display }}
+        </span>
+    </p>
+
+    <h2>Изменение статуса</h2>
+
+    <form method="post" class="inline-form">
+        {% csrf_token %}
+        {{ form.as_p }}
+
+        <button type="submit">Изменить статус</button>
+    </form>
+
+    <h2>История изменений</h2>
+
+    <div class="table-container">
+        <table>
+            <thead>
+                <tr>
+                    <th>Дата и время</th>
+                    <th>Предыдущий статус</th>
+                    <th>Новый статус</th>
+                    <th>Автор изменения</th>
+                </tr>
+            </thead>
+
+            <tbody>
+                {% for change in history %}
+                    <tr>
+                        <td>{{ change.changed_at|date:"d.m.Y H:i" }}</td>
+                        <td>{{ change.get_old_status_display }}</td>
+                        <td>{{ change.get_new_status_display }}</td>
+                        <td>{{ change.actor.email|default:"Система" }}</td>
+                    </tr>
+
+                {% empty %}
+                    <tr>
+                        <td colspan="4">
+                            История изменений пока отсутствует.
+                        </td>
+                    </tr>
+
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+
+    <p>
+        <a class="button-link button-secondary" href="{% url 'room_list' %}">
+            Назад к номерному фонду
+        </a>
+    </p>
+
+</section>
+{% endblock %}

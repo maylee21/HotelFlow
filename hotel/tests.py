@@ -407,3 +407,151 @@ class AuthenticationTest(TestCase):
                         response.status_code,
                         expected
                     )
+
+class RoomInventoryTest(TestCase):
+
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            email='inventory-admin@example.com',
+            password='HotelFlowTest123!',
+            role=User.Role.ADMIN
+        )
+
+        self.client.force_login(self.admin)
+
+        self.room_type = RoomType.objects.create(
+            name='Стандарт',
+            capacity=2
+        )
+
+        self.room = Room.objects.create(
+            number='101',
+            room_type=self.room_type
+        )
+
+    def test_room_list(self):
+        response = self.client.get(reverse('room_list'))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, '101')
+        self.assertContains(response, 'Стандарт')
+
+    def test_create_room_type(self):
+        response = self.client.post(
+            reverse('room_type_create'),
+            {
+                'name': 'Люкс',
+                'capacity': 4,
+                'description': 'Номер повышенной комфортности'
+            }
+        )
+
+        self.assertRedirects(response, reverse('room_list'))
+        self.assertTrue(
+            RoomType.objects.filter(name='Люкс').exists()
+        )
+
+    def test_create_room(self):
+        response = self.client.post(
+            reverse('room_create'),
+            {
+                'number': '102',
+                'room_type': self.room_type.pk,
+                'active': 'on'
+            }
+        )
+
+        self.assertRedirects(response, reverse('room_list'))
+
+        room = Room.objects.get(number='102')
+        self.assertEqual(room.status, Room.Status.FREE)
+
+    def test_duplicate_room(self):
+        response = self.client.post(
+            reverse('room_create'),
+            {
+                'number': '101',
+                'room_type': self.room_type.pk,
+                'active': 'on'
+            }
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            Room.objects.filter(number='101').count(),
+            1
+        )
+
+    def test_change_room_status(self):
+        response = self.client.post(
+            reverse('room_detail', args=[self.room.pk]),
+            {'status': Room.Status.CLEANING}
+        )
+
+        self.assertRedirects(
+            response,
+            reverse('room_detail', args=[self.room.pk])
+        )
+
+        self.room.refresh_from_db()
+
+        self.assertEqual(self.room.status, Room.Status.CLEANING)
+
+        history = self.room.history.get()
+
+        self.assertEqual(history.old_status, Room.Status.FREE)
+        self.assertEqual(history.new_status, Room.Status.CLEANING)
+        self.assertEqual(history.actor, self.admin)
+
+    def test_cannot_free_room_with_active_booking(self):
+        self.room.status = Room.Status.CLEANING
+        self.room.save()
+
+        guest = Guest.objects.create(
+            full_name='Тестовый гость'
+        )
+
+        rate = Rate.objects.create(
+            room_type=self.room_type,
+            name='Базовый тариф',
+            night_price=Decimal('3000.00'),
+            valid_from=date(2026, 1, 1),
+            valid_to=date(2027, 1, 1)
+        )
+
+        Booking.objects.create(
+            guest=guest,
+            room=self.room,
+            rate=rate,
+            arrival=date(2026, 12, 21),
+            departure=date(2026, 12, 23),
+            total_amount=Decimal('6000.00')
+        )
+
+        response = self.client.post(
+            reverse('room_detail', args=[self.room.pk]),
+            {'status': Room.Status.FREE}
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        self.room.refresh_from_db()
+
+        self.assertEqual(self.room.status, Room.Status.CLEANING)
+        self.assertEqual(self.room.history.count(), 0)
+        self.assertContains(
+            response,
+            'У номера есть активное бронирование.'
+        )
+
+    def test_guest_cannot_manage_rooms(self):
+        guest = User.objects.create_user(
+            email='inventory-guest@example.com',
+            password='HotelFlowTest123!'
+        )
+
+        self.client.force_login(guest)
+
+        response = self.client.get(reverse('room_list'))
+
+        self.assertEqual(response.status_code, 403)

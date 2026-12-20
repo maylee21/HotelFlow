@@ -1,0 +1,25 @@
+{% extends 'hotel/base.html' %}
+
+{% block title %}{{ title }} — HotelFlow{% endblock %}
+
+{% block content %}
+<section class="auth-card">
+
+    <h1>{{ title }}</h1>
+
+    <form method="post">
+        {% csrf_token %}
+        {{ form.as_p }}
+
+        <button type="submit">Сохранить</button>
+    </form>
+
+    <p class="auth-link">
+        {% url 'room_list' as default_back %}
+        <a class="button-link button-secondary "href="{{ back_url|default:default_back }}">
+            Назад
+        </a>
+    </p>
+
+</section>
+{% endblock %}
