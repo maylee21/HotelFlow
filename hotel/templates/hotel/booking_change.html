@@ -1,0 +1,109 @@
+{% extends 'hotel/base.html' %}
+
+{% block title %}Изменение бронирования — HotelFlow{% endblock %}
+
+{% block content %}
+<section class="dashboard">
+
+    <h1>Изменение бронирования</h1>
+
+    <p>Номер: {{ booking.room.number }}</p>
+
+    <p>
+        Текущие даты:
+        {{ booking.arrival|date:"d.m.Y" }}
+        —
+        {{ booking.departure|date:"d.m.Y" }}
+    </p>
+
+    <form method="get">
+
+        {{ form.as_p }}
+
+        <button type="submit">
+            Рассчитать стоимость
+        </button>
+
+    </form>
+
+    {% if quote %}
+
+        <h2>Новая стоимость проживания</h2>
+
+        <div class="rate-breakdown">
+
+            {% for segment in quote.segments %}
+
+                <div class="rate-segment">
+
+                    <strong>{{ segment.rate.name }}</strong>
+
+                    <p>
+                        {{ segment.start_date|date:"d.m.Y" }}
+                        —
+                        {{ segment.end_date|date:"d.m.Y" }}
+                    </p>
+
+                    <p>
+                        {{ segment.nights }} ноч. ×
+                        {{ segment.night_price }} ₽
+                    </p>
+
+                </div>
+
+            {% endfor %}
+
+        </div>
+
+        <p>Прежняя стоимость: {{ booking.total_amount }} ₽</p>
+
+        <p>
+            Новая стоимость:
+            <strong>{{ quote.total }} ₽</strong>
+        </p>
+
+        {% if difference > 0 %}
+
+            <p>Разница к доплате: {{ difference_amount }} ₽</p>
+
+        {% elif difference < 0 %}
+
+            <p>Уменьшение стоимости: {{ difference_amount }} ₽</p>
+
+        {% else %}
+
+            <p>Стоимость проживания не изменилась.</p>
+
+        {% endif %}
+
+        {% if difference != 0 %}
+
+            <p>
+                При подтверждении предыдущий платёж будет возвращён,
+                а новый проведён в тестовом режиме.
+            </p>
+
+        {% endif %}
+
+        <form method="post">
+
+            {% csrf_token %}
+
+            <input type="hidden" name="token" value="{{ token }}">
+
+            <button type="submit">
+                Подтвердить изменение
+            </button>
+
+        </form>
+
+    {% endif %}
+
+    <div class="actions">
+        <a class="button-secondary" href="{% url 'booking_detail' booking.pk %}">
+            Назад
+        </a>
+    </div>
+
+</section>
+{% endblock %}

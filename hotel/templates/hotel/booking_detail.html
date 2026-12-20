@@ -77,9 +77,41 @@
         <p>Платежи отсутствуют.</p>
     {% endfor %}
 
+    {% if booking.status == 'confirmed' %}
+
+        <h2>Условия отмены бронирования</h2>
+
+        <p>
+            Бесплатная отмена до:
+            <strong>
+                {{ cancellation_deadline|date:"d.m.Y H:i" }}
+            </strong>
+        </p>
+
+        {% if can_cancel %}
+
+            <div class="actions">
+
+                <a class="button-link" href="{% url 'booking_change' booking.pk %}">
+                    Изменить даты
+                </a>
+
+                <a class="button-danger" href="{% url 'booking_cancel' booking.pk %}">
+                    Отменить бронирование
+                </a>
+
+            </div>
+
+        {% else %}
+
+            <p>Срок бесплатной отмены истёк.</p>
+
+        {% endif %}
+
+    {% endif %}
+
     <p>
-        <a class="button-link button-secondary"
-           href="{% url 'booking_list' %}">
+        <a class="button-link button-secondary" href="{% url 'booking_list' %}">
             Назад к бронированиям
         </a>
     </p>

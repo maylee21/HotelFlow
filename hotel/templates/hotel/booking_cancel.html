@@ -1,0 +1,38 @@
+{% extends 'hotel/base.html' %}
+
+{% block title %}Отмена бронирования — HotelFlow{% endblock %}
+
+{% block content %}
+<section class="dashboard">
+
+    <h1>Отмена бронирования</h1>
+
+    <p>Вы действительно хотите отменить бронирование?</p>
+
+    <p>Номер: {{ booking.room.number }}</p>
+
+    <p>Заезд: {{ booking.arrival|date:"d.m.Y" }}</p>
+
+    <p>Выезд: {{ booking.departure|date:"d.m.Y" }}</p>
+
+    <p>
+        Сумма возврата:
+        <strong>{{ booking.total_amount }} ₽</strong>
+    </p>
+
+    <form method="post">
+        {% csrf_token %}
+
+        <div class="actions">
+            <button type="submit">
+                Подтвердить отмену
+            </button>
+
+            <a class="button-secondary" href="{% url 'booking_detail' booking.pk %}">
+                Назад
+            </a>
+        </div>
+    </form>
+
+</section>
+{% endblock %}

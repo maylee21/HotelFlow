@@ -23,10 +23,19 @@ from .services.pricing import (
 
 from .services.reservations import (
     search_rooms,
+    available_rooms,
     quote_room,
     quote_snapshot,
-    create_direct_booking
+    create_direct_booking,
+    cancellation_deadline,
+    can_cancel_booking,
+    cancel_booking,
+    booking_snapshot,
+    change_booking_dates
 )
+
+from uuid import uuid4
+from unittest.mock import patch
 
 class UserModelTest(TestCase):
 
@@ -1267,3 +1276,528 @@ class ConcurrentBookingTest(TransactionTestCase):
 
         self.assertEqual(Booking.objects.count(), 1)
         self.assertEqual(Payment.objects.count(), 1)
+
+class BookingManagementTest(TestCase):
+
+    def setUp(self):
+
+        self.today = timezone.localdate()
+
+        self.user = User.objects.create_user(
+            email='booking@test.ru',
+            password='TestPassword123!',
+            role=User.Role.GUEST
+        )
+
+        self.guest = Guest.objects.create(
+            user=self.user,
+            full_name='Тестовый гость',
+            email=self.user.email,
+            phone='+79990000000'
+        )
+
+        self.room_type = RoomType.objects.create(
+            name='Стандарт',
+            capacity=2,
+            description='Стандартный номер'
+        )
+
+        self.room = Room.objects.create(
+            room_type=self.room_type,
+            number='101',
+            status=Room.Status.FREE,
+            active=True
+        )
+
+        self.rate = Rate.objects.create(
+            room_type=self.room_type,
+            name='Базовый',
+            night_price=Decimal('3000.00'),
+            valid_from=self.today,
+            valid_to=self.today + timedelta(days=12),
+            free_cancel_hours=48,
+            active=True
+        )
+
+        Rate.objects.create(
+            room_type=self.room_type,
+            name='Повышенный',
+            night_price=Decimal('3500.00'),
+            valid_from=self.today + timedelta(days=12),
+            valid_to=self.today + timedelta(days=30),
+            free_cancel_hours=72,
+            active=True
+        )
+
+        self.arrival = self.today + timedelta(days=7)
+        self.departure = self.today + timedelta(days=9)
+
+        self.booking = self.create_booking(
+            self.arrival,
+            self.departure
+        )
+
+    def create_booking(self, arrival, departure):
+
+        quote = quote_room(
+            self.room,
+            arrival,
+            departure
+        )
+
+        return create_direct_booking(
+            self.guest,
+            self.room.pk,
+            arrival,
+            departure,
+            quote_snapshot(quote),
+            uuid4().hex
+        )
+
+    def prepare_change(self, arrival, departure):
+
+        quote = quote_room(
+            self.room,
+            arrival,
+            departure,
+            exclude_booking_id=self.booking.pk
+        )
+
+        return (
+            self.booking.pk,
+            self.user,
+            arrival,
+            departure,
+            booking_snapshot(self.booking),
+            quote_snapshot(quote),
+            uuid4().hex
+        )
+
+    def change_dates(self, arrival, departure):
+
+        arguments = self.prepare_change(
+            arrival,
+            departure
+        )
+
+        change_booking_dates(*arguments)
+
+        self.booking.refresh_from_db()
+
+    def test_change_increases_price(self):
+
+        new_departure = self.today + timedelta(days=10)
+
+        self.change_dates(
+            self.arrival,
+            new_departure
+        )
+
+        self.assertEqual(
+            self.booking.departure,
+            new_departure
+        )
+
+        self.assertEqual(
+            self.booking.total_amount,
+            Decimal('9000.00')
+        )
+
+        self.assertEqual(
+            self.booking.payments.get(
+                status=Payment.Status.REFUNDED
+            ).amount,
+            Decimal('6000.00')
+        )
+
+        self.assertEqual(
+            self.booking.payments.get(
+                status=Payment.Status.PAID
+            ).amount,
+            Decimal('9000.00')
+        )
+
+    def test_change_decreases_price(self):
+
+        self.change_dates(
+            self.arrival,
+            self.today + timedelta(days=8)
+        )
+
+        self.assertEqual(
+            self.booking.total_amount,
+            Decimal('3000.00')
+        )
+
+        self.assertEqual(
+            self.booking.payments.get(
+                status=Payment.Status.REFUNDED
+            ).amount,
+            Decimal('6000.00')
+        )
+
+        self.assertEqual(
+            self.booking.payments.get(
+                status=Payment.Status.PAID
+            ).amount,
+            Decimal('3000.00')
+        )
+
+    def test_change_without_price_difference(self):
+
+        payment = self.booking.payments.get()
+
+        self.change_dates(
+            self.arrival + timedelta(days=1),
+            self.departure + timedelta(days=1)
+        )
+
+        self.assertEqual(
+            self.booking.total_amount,
+            Decimal('6000.00')
+        )
+
+        self.assertEqual(
+            self.booking.payments.count(),
+            1
+        )
+
+        payment.refresh_from_db()
+
+        self.assertEqual(
+            payment.status,
+            Payment.Status.PAID
+        )
+
+    def test_cancel_refunds_and_releases_room(self):
+
+        cancel_booking(
+            self.booking.pk,
+            self.user
+        )
+
+        self.booking.refresh_from_db()
+
+        self.assertEqual(
+            self.booking.status,
+            Booking.Status.CANCELLED
+        )
+
+        payment = self.booking.payments.get()
+
+        self.assertEqual(
+            payment.status,
+            Payment.Status.REFUNDED
+        )
+
+        self.assertIsNotNone(payment.refunded_at)
+
+        self.assertTrue(
+            available_rooms(
+                self.arrival,
+                self.departure
+            ).filter(pk=self.room.pk).exists()
+        )
+
+    def test_change_rejects_overlapping_booking(self):
+
+        arguments = self.prepare_change(
+            self.arrival,
+            self.today + timedelta(days=11)
+        )
+
+        self.create_booking(
+            self.today + timedelta(days=10),
+            self.today + timedelta(days=12)
+        )
+
+        with self.assertRaises(ValidationError):
+            change_booking_dates(*arguments)
+
+        self.booking.refresh_from_db()
+
+        self.assertEqual(
+            self.booking.departure,
+            self.departure
+        )
+
+        self.assertEqual(
+            self.booking.payments.count(),
+            1
+        )
+
+    def test_change_rejects_outdated_quote(self):
+
+        arguments = self.prepare_change(
+            self.arrival,
+            self.today + timedelta(days=10)
+        )
+
+        self.rate.night_price = Decimal('4000.00')
+        self.rate.save(update_fields=['night_price'])
+
+        with self.assertRaises(ValidationError):
+            change_booking_dates(*arguments)
+
+        self.booking.refresh_from_db()
+
+        self.assertEqual(
+            self.booking.total_amount,
+            Decimal('6000.00')
+        )
+
+    def test_cancellation_deadline(self):
+
+        deadline = cancellation_deadline(self.booking)
+
+        arguments = self.prepare_change(
+            self.arrival,
+            self.today + timedelta(days=10)
+        )
+
+        with patch(
+            'hotel.services.reservations.timezone.now',
+            return_value=deadline
+        ):
+
+            self.assertTrue(
+                can_cancel_booking(self.booking)
+            )
+
+        with patch(
+            'hotel.services.reservations.timezone.now',
+            return_value=deadline + timedelta(seconds=1)
+        ):
+
+            self.assertFalse(
+                can_cancel_booking(self.booking)
+            )
+
+            with self.assertRaises(ValidationError):
+
+                cancel_booking(
+                    self.booking.pk,
+                    self.user
+                )
+
+            with self.assertRaises(ValidationError):
+
+                change_booking_dates(*arguments)
+
+    def test_management_forbidden_after_checkin(self):
+
+        self.booking.status = Booking.Status.CHECKED_IN
+        self.booking.checkin_at = timezone.now()
+
+        self.booking.save(update_fields=[
+            'status',
+            'checkin_at'
+        ])
+
+        self.assertFalse(
+            can_cancel_booking(self.booking)
+        )
+
+        with self.assertRaises(ValidationError):
+
+            cancel_booking(
+                self.booking.pk,
+                self.user
+            )
+
+        arguments = (
+            self.booking.pk,
+            self.user,
+            self.arrival,
+            self.today + timedelta(days=10),
+            booking_snapshot(self.booking),
+            {},
+            uuid4().hex
+        )
+
+        with self.assertRaises(ValidationError):
+            change_booking_dates(*arguments)
+
+    def test_other_guest_cannot_manage_booking(self):
+
+        other_user = User.objects.create_user(
+            email='other@test.ru',
+            password='TestPassword123!',
+            role=User.Role.GUEST
+        )
+
+        with self.assertRaises(ValidationError):
+
+            cancel_booking(
+                self.booking.pk,
+                other_user
+            )
+
+        arguments = list(
+            self.prepare_change(
+                self.arrival,
+                self.today + timedelta(days=10)
+            )
+        )
+
+        arguments[1] = other_user
+
+        with self.assertRaises(ValidationError):
+            change_booking_dates(*arguments)
+
+        self.client.force_login(other_user)
+
+        for url_name in [
+            'booking_change',
+            'booking_cancel'
+        ]:
+
+            response = self.client.get(
+                reverse(
+                    url_name,
+                    args=[self.booking.pk]
+                )
+            )
+
+            self.assertEqual(
+                response.status_code,
+                404
+            )
+
+    def test_change_across_multiple_rates(self):
+
+        self.change_dates(
+            self.today + timedelta(days=11),
+            self.today + timedelta(days=13)
+        )
+
+        self.assertEqual(
+            self.booking.total_amount,
+            Decimal('6500.00')
+        )
+
+        self.assertEqual(
+            self.booking.rate_segments.count(),
+            2
+        )
+
+        self.assertEqual(
+            self.booking.cancel_hours,
+            72
+        )
+
+    def test_cancellation_rule_is_preserved(self):
+
+        original_deadline = cancellation_deadline(
+            self.booking
+        )
+
+        self.rate.free_cancel_hours = 96
+
+        self.rate.save(
+            update_fields=['free_cancel_hours']
+        )
+
+        self.booking.refresh_from_db()
+
+        self.assertEqual(
+            self.booking.cancel_hours,
+            48
+        )
+
+        self.assertEqual(
+            cancellation_deadline(self.booking),
+            original_deadline
+        )
+
+    def test_change_view_confirmation(self):
+
+        self.client.force_login(self.user)
+
+        url = reverse(
+            'booking_change',
+            args=[self.booking.pk]
+        )
+
+        new_departure = self.today + timedelta(days=10)
+
+        response = self.client.get(url, {
+            'arrival': self.arrival.isoformat(),
+            'departure': new_departure.isoformat()
+        })
+
+        self.assertEqual(response.status_code, 200)
+
+        token = response.context['token']
+
+        self.booking.refresh_from_db()
+
+        self.assertEqual(
+            self.booking.departure,
+            self.departure
+        )
+
+        response = self.client.post(url, {
+            'token': token
+        })
+
+        self.assertRedirects(
+            response,
+            reverse(
+                'booking_detail',
+                args=[self.booking.pk]
+            )
+        )
+
+        self.booking.refresh_from_db()
+
+        self.assertEqual(
+            self.booking.departure,
+            new_departure
+        )
+
+        self.client.post(url, {
+            'token': token
+        })
+
+        self.assertEqual(
+            self.booking.payments.count(),
+            2
+        )
+
+    def test_cancel_view_confirmation(self):
+
+        self.client.force_login(self.user)
+
+        url = reverse(
+            'booking_cancel',
+            args=[self.booking.pk]
+        )
+
+        response = self.client.get(url)
+
+        self.assertEqual(response.status_code, 200)
+
+        self.booking.refresh_from_db()
+
+        self.assertEqual(
+            self.booking.status,
+            Booking.Status.CONFIRMED
+        )
+
+        response = self.client.post(url)
+
+        self.assertRedirects(
+            response,
+            reverse(
+                'booking_detail',
+                args=[self.booking.pk]
+            )
+        )
+
+        self.booking.refresh_from_db()
+
+        self.assertEqual(
+            self.booking.status,
+            Booking.Status.CANCELLED
+        )

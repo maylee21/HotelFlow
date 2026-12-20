@@ -480,3 +480,20 @@ tbody tr:hover {
     background: #fce4e4;
     color: #a63d30;
 }
+
+.button-danger {
+    display: inline-block;
+    padding: 12px 20px;
+    background-color: #fae9e5;
+    color: #a64e42;
+    border: 1px solid #e3bdb5;
+    border-radius: 8px;
+    text-decoration: none;
+    font-weight: 600;
+    transition: background-color 0.2s;
+}
+
+.button-danger:hover {
+    background-color: #f2d5ce;
+    color: #873e34;
+}

@@ -28,7 +28,12 @@ from .services.reservations import (
     search_rooms,
     quote_room,
     quote_snapshot,
-    create_direct_booking
+    create_direct_booking,
+    cancellation_deadline,
+    can_cancel_booking,
+    cancel_booking,
+    booking_snapshot,
+    change_booking_dates
 )
 
 
@@ -468,5 +473,208 @@ def booking_detail(request, booking_id):
     return render(request, 'hotel/booking_detail.html', {
         'booking': booking,
         'segments': segments,
-        'payments': payments
+        'payments': payments,
+        'cancellation_deadline': cancellation_deadline(booking),
+        'can_cancel': can_cancel_booking(booking)
+    })
+
+@role_required(User.Role.GUEST)
+def booking_cancel(request, booking_id):
+
+    booking = get_object_or_404(
+        Booking,
+        pk=booking_id,
+        guest__user=request.user
+    )
+
+    if not can_cancel_booking(booking):
+
+        messages.error(
+            request,
+            'Отмена бронирования недоступна.'
+        )
+
+        return redirect(
+            'booking_detail',
+            booking_id=booking.pk
+        )
+
+    if request.method == 'POST':
+
+        try:
+            cancel_booking(
+                booking.pk,
+                request.user
+            )
+
+        except ValidationError as error:
+
+            messages.error(
+                request,
+                ' '.join(error.messages)
+            )
+
+        else:
+
+            messages.success(
+                request,
+                'Бронирование отменено. Возврат средств выполнен в тестовом режиме.'
+            )
+
+        return redirect(
+            'booking_detail',
+            booking_id=booking.pk
+        )
+
+    return render(request, 'hotel/booking_cancel.html', {
+        'booking': booking
+    })
+
+@role_required(User.Role.GUEST)
+def booking_change(request, booking_id):
+
+    booking = get_object_or_404(
+        Booking,
+        pk=booking_id,
+        guest__user=request.user
+    )
+
+    if not can_cancel_booking(booking):
+
+        messages.error(
+            request,
+            'Изменение бронирования недоступно.'
+        )
+
+        return redirect(
+            'booking_detail',
+            booking_id=booking.pk
+        )
+
+    if request.method == 'POST':
+
+        try:
+            data = signing.loads(
+                request.POST.get('token', ''),
+                salt='hotelflow.booking_change',
+                max_age=1800
+            )
+
+            if (
+                data['user_id'] != request.user.pk
+                or data['booking_id'] != booking.pk
+            ):
+                raise ValidationError(
+                    'Недействительное подтверждение.'
+                )
+
+            change_booking_dates(
+                booking.pk,
+                request.user,
+                date.fromisoformat(data['arrival']),
+                date.fromisoformat(data['departure']),
+                data['booking'],
+                data['quote'],
+                data['payment_key']
+            )
+
+        except signing.BadSignature:
+
+            messages.error(
+                request,
+                'Время подтверждения истекло или данные недействительны.'
+            )
+
+        except ValidationError as error:
+
+            messages.error(
+                request,
+                ' '.join(error.messages)
+            )
+
+        except IntegrityError:
+
+            messages.error(
+                request,
+                'Не удалось изменить бронирование.'
+            )
+
+        else:
+
+            messages.success(
+                request,
+                'Даты бронирования успешно изменены.'
+            )
+
+            return redirect(
+                'booking_detail',
+                booking_id=booking.pk
+            )
+
+        return redirect(
+            'booking_change',
+            booking_id=booking.pk
+        )
+
+    form = RoomSearchForm(
+        request.GET or None,
+        initial={
+            'arrival': booking.arrival,
+            'departure': booking.departure
+        }
+    )
+
+    quote = None
+    token = None
+    difference = None
+    difference_amount = None
+
+    if form.is_bound and form.is_valid():
+
+        arrival = form.cleaned_data['arrival']
+        departure = form.cleaned_data['departure']
+
+        try:
+
+            if (
+                arrival == booking.arrival
+                and departure == booking.departure
+            ):
+                raise ValidationError(
+                    'Выбранные даты совпадают с текущими.'
+                )
+
+            quote = quote_room(
+                booking.room,
+                arrival,
+                departure,
+                exclude_booking_id=booking.pk
+            )
+
+        except ValidationError as error:
+
+            form.add_error(None, error)
+
+        else:
+
+            difference = quote['total'] - booking.total_amount
+            difference_amount = abs(difference)
+
+            token = signing.dumps({
+                'user_id': request.user.pk,
+                'booking_id': booking.pk,
+                'arrival': arrival.isoformat(),
+                'departure': departure.isoformat(),
+                'booking': booking_snapshot(booking),
+                'quote': quote_snapshot(quote),
+                'payment_key': uuid4().hex
+            }, salt='hotelflow.booking_change')
+
+    return render(request, 'hotel/booking_change.html', {
+        'booking': booking,
+        'form': form,
+        'quote': quote,
+        'token': token,
+        'difference': difference,
+        'difference_amount': difference_amount
     })

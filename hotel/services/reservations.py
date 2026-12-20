@@ -1,3 +1,5 @@
+from datetime import datetime, time, timedelta
+
 from django.core.exceptions import ValidationError
 from django.utils import timezone
 from django.db import transaction
@@ -12,7 +14,7 @@ from ..models import (
 )
 
 from .pricing import expire_rates, calculate_stay
-from .billing import simulate_payment
+from .billing import simulate_payment, full_refund
 
 ACTIVE_BOOKING_STATUSES = [
     Booking.Status.CONFIRMED,
@@ -106,12 +108,14 @@ def search_rooms(arrival, departure):
 
     return results
 
-def quote_room(room, arrival, departure):
+def quote_room(room, arrival, departure, exclude_booking_id=None):
 
     validate_booking_dates(arrival, departure)
 
     if not available_rooms(
-        arrival, departure
+        arrival,
+        departure,
+        exclude_booking_id=exclude_booking_id
     ).filter(pk=room.pk).exists():
 
         raise ValidationError(
@@ -218,5 +222,175 @@ def create_direct_booking(
     save_rate_segments(booking, quote)
 
     simulate_payment(booking, idempotency_key)
+
+    return booking
+
+def cancellation_deadline(booking):
+
+    checkin_datetime = timezone.make_aware(
+        datetime.combine(
+            booking.arrival,
+            time(14, 0)
+        )
+    )
+
+    return checkin_datetime - timedelta(
+        hours=booking.cancel_hours
+    )
+
+
+def can_cancel_booking(booking):
+
+    return (
+        booking.status == Booking.Status.CONFIRMED
+        and timezone.now() <= cancellation_deadline(booking)
+    )
+
+@transaction.atomic
+def cancel_booking(booking_id, actor):
+
+    initial_booking = Booking.objects.get(pk=booking_id)
+
+    room = Room.objects.select_for_update().get(
+        pk=initial_booking.room_id
+    )
+
+    booking = Booking.objects.select_for_update().get(
+        pk=booking_id
+    )
+
+    if booking.room_id != room.pk:
+        raise ValidationError(
+            'Бронирование было изменено. Повторите попытку.'
+        )
+
+    if booking.guest.user_id != actor.pk:
+        raise ValidationError(
+            'Вы не можете отменить чужое бронирование.'
+        )
+
+    if not can_cancel_booking(booking):
+        raise ValidationError(
+            'Отмена бронирования недоступна.'
+        )
+
+    full_refund(booking)
+
+    booking.status = Booking.Status.CANCELLED
+
+    booking.save(update_fields=['status'])
+
+    return booking
+
+def booking_snapshot(booking):
+
+    return {
+        'room_id': booking.room_id,
+        'arrival': booking.arrival.isoformat(),
+        'departure': booking.departure.isoformat(),
+        'total': str(booking.total_amount),
+        'cancel_hours': booking.cancel_hours,
+        'status': booking.status,
+        'segment_ids': list(
+            booking.rate_segments.order_by('pk').values_list(
+                'pk', flat=True
+            )
+        )
+    }
+
+@transaction.atomic
+def change_booking_dates(
+    booking_id,
+    actor,
+    arrival,
+    departure,
+    expected_booking,
+    expected_quote,
+    idempotency_key
+):
+
+    initial_booking = Booking.objects.get(pk=booking_id)
+
+    room = Room.objects.select_for_update().get(
+        pk=initial_booking.room_id
+    )
+
+    booking = Booking.objects.select_for_update().get(
+        pk=booking_id
+    )
+
+    if booking.room_id != room.pk:
+        raise ValidationError(
+            'Бронирование было изменено. Повторите попытку.'
+        )
+
+    if booking.guest.user_id != actor.pk:
+        raise ValidationError(
+            'Вы не можете изменять чужое бронирование.'
+        )
+
+    if not can_cancel_booking(booking):
+        raise ValidationError(
+            'Изменение бронирования недоступно.'
+        )
+
+    if booking_snapshot(booking) != expected_booking:
+        raise ValidationError(
+            'Бронирование изменилось. Повторите расчёт.'
+        )
+
+    if (
+        booking.arrival == arrival
+        and booking.departure == departure
+    ):
+        raise ValidationError(
+            'Выбранные даты совпадают с текущими.'
+        )
+
+    RoomType.objects.select_for_update().get(
+        pk=room.room_type_id
+    )
+
+    quote = quote_room(
+        room,
+        arrival,
+        departure,
+        exclude_booking_id=booking.pk
+    )
+
+    if quote_snapshot(quote) != expected_quote:
+        raise ValidationError(
+            'Стоимость проживания изменилась. Повторите расчёт.'
+        )
+
+    old_total = booking.total_amount
+    new_total = quote['total']
+
+    booking.arrival = arrival
+    booking.departure = departure
+    booking.total_amount = new_total
+    booking.rate = quote['segments'][0]['rate']
+    booking.cancel_hours = quote['cancel_hours']
+
+    booking.save(update_fields=[
+        'arrival',
+        'departure',
+        'total_amount',
+        'rate',
+        'cancel_hours'
+    ])
+
+    booking.rate_segments.all().delete()
+
+    save_rate_segments(booking, quote)
+
+    if old_total != new_total:
+
+        full_refund(booking)
+
+        simulate_payment(
+            booking,
+            idempotency_key
+        )
 
     return booking
