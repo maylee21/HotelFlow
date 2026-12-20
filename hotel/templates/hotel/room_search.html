@@ -1,0 +1,107 @@
+{% extends 'hotel/base.html' %}
+
+{% block title %}Поиск номеров — HotelFlow{% endblock %}
+
+{% block content %}
+<section class="dashboard">
+
+    <h1>Найти номер</h1>
+
+    <form method="get" class="search-form">
+
+        {{ form.non_field_errors }}
+
+        <div class="search-fields">
+
+            <div>
+                {{ form.arrival.label_tag }}
+                {{ form.arrival }}
+                {{ form.arrival.errors }}
+            </div>
+
+            <div>
+                {{ form.departure.label_tag }}
+                {{ form.departure }}
+                {{ form.departure.errors }}
+            </div>
+
+            <button type="submit">Найти номера</button>
+
+        </div>
+
+    </form>
+
+    {% if searched %}
+
+        <h2>Доступные номера ({{ results|length }})</h2>
+
+        <div class="room-grid">
+
+            {% for result in results %}
+
+                <article class="room-card">
+
+                    <h3>{{ result.room.room_type.name }}</h3>
+
+                    <p>Номер {{ result.room.number }}</p>
+
+                    <p>
+                        Вместимость:
+                        {{ result.room.room_type.capacity }} чел.
+                    </p>
+
+                    {% if result.room.room_type.description %}
+                        <p>{{ result.room.room_type.description }}</p>
+                    {% endif %}
+
+                    <div class="rate-breakdown">
+
+                        {% for segment in result.segments %}
+
+                            <div class="rate-segment">
+                                <strong>{{ segment.rate.name }}</strong>
+
+                                <p>
+                                    {{ segment.start_date|date:"d.m.Y" }}
+                                    —
+                                    {{ segment.end_date|date:"d.m.Y" }}
+                                </p>
+
+                                <p>
+                                    {{ segment.nights }} ноч. ×
+                                    {{ segment.night_price }} ₽
+                                </p>
+                            </div>
+
+                        {% endfor %}
+
+                    </div>
+
+                    <div class="room-price">
+                        {{ result.total }} ₽
+                    </div>
+
+                    <p class="muted">
+                        Стоимость за {{ result.nights }} ноч.
+                    </p>
+
+                </article>
+
+            {% empty %}
+
+                <p>На выбранные даты свободных номеров нет.</p>
+
+            {% endfor %}
+
+        </div>
+
+    {% endif %}
+
+    <p>
+        <a class="button-link button-secondary" href="{% url 'home' %}">
+            Назад в личный кабинет
+        </a>
+    </p>
+
+</section>
+{% endblock %}

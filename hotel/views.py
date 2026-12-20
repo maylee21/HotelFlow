@@ -14,11 +14,13 @@ from .forms import (
     RoomTypeForm,
     RoomForm,
     RoomStatusForm,
-    RateForm
+    RateForm,
+    RoomSearchForm
 )
 from .decorators import role_required
 from .services.inventory import change_room_status
 from .services.pricing import replace_rate, create_rate, expire_rates
+from .services.reservations import search_rooms
 
 
 def register(request):
@@ -281,3 +283,26 @@ def rate_deactivate(request, rate_id):
     )
 
     return redirect('rate_list')
+
+@role_required(User.Role.GUEST)
+def room_search(request):
+
+    form = RoomSearchForm(request.GET or None)
+
+    results = []
+    searched = False
+
+    if form.is_bound and form.is_valid():
+
+        results = search_rooms(
+            form.cleaned_data['arrival'],
+            form.cleaned_data['departure']
+        )
+
+        searched = True
+
+    return render(request, 'hotel/room_search.html', {
+        'form': form,
+        'results': results,
+        'searched': searched
+    })

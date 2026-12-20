@@ -1,7 +1,8 @@
 from django.db import transaction
 from django.core.exceptions import ValidationError
 from django.utils import timezone
-
+from datetime import timedelta
+from decimal import Decimal
 from ..models import Rate, RoomType
 
 
@@ -135,3 +136,64 @@ def replace_rate(rate_id, data):
     old_rate.save(update_fields=['active'])
 
     return new_rate
+
+def calculate_stay(rates, arrival, departure):
+
+    if arrival >= departure:
+        raise ValidationError(
+            'Некорректные даты проживания.'
+        )
+
+    rates = sorted(
+        rates,
+        key=lambda rate: (rate.valid_from, rate.pk),
+        reverse=True
+    )
+
+    segments = []
+    total = Decimal('0.00')
+
+    current_date = arrival
+
+    while current_date < departure:
+
+        rate = next(
+            (
+                rate for rate in rates
+                if rate.valid_from <= current_date < rate.valid_to
+            ),
+            None
+        )
+
+        if rate is None:
+            return None
+
+        next_date = current_date + timedelta(days=1)
+
+        if segments and segments[-1]['rate'].pk == rate.pk:
+            segments[-1]['end_date'] = next_date
+            segments[-1]['nights'] += 1
+            segments[-1]['amount'] += rate.night_price
+
+        else:
+            segments.append({
+                'rate': rate,
+                'start_date': current_date,
+                'end_date': next_date,
+                'night_price': rate.night_price,
+                'nights': 1,
+                'amount': rate.night_price
+            })
+
+        total += rate.night_price
+        current_date = next_date
+
+    return {
+        'segments': segments,
+        'total': total,
+        'nights': (departure - arrival).days,
+        'cancel_hours': max(
+            segment['rate'].free_cancel_hours
+            for segment in segments
+        )
+    }

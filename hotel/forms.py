@@ -5,6 +5,7 @@ from django.contrib.auth.forms import (
 )
 from .services.pricing import validate_rate_period
 from .models import User, RoomType, Room, Rate
+from .services.reservations import validate_booking_dates
 
 
 class RegistrationForm(UserCreationForm):
@@ -127,3 +128,34 @@ class RateForm(forms.ModelForm):
             )
 
         return data
+
+class RoomSearchForm(forms.Form):
+
+    arrival = forms.DateField(
+        label='Дата заезда',
+        widget=forms.DateInput(
+            attrs={'type': 'date'},
+            format='%Y-%m-%d'
+        )
+    )
+
+    departure = forms.DateField(
+        label='Дата выезда',
+        widget=forms.DateInput(
+            attrs={'type': 'date'},
+            format='%Y-%m-%d'
+        )
+    )
+
+    def clean(self):
+
+        data = super().clean()
+
+        arrival = data.get('arrival')
+        departure = data.get('departure')
+
+        if arrival and departure:
+            validate_booking_dates(arrival, departure)
+
+        return data
+    

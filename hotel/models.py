@@ -565,3 +565,55 @@ class Payment(models.Model):
 
     def __str__(self):
         return f'Платёж №{self.pk}'
+
+class BookingRateSegment(models.Model):
+
+    booking = models.ForeignKey(
+        Booking,
+        on_delete=models.PROTECT,
+        related_name='rate_segments'
+    )
+
+    rate = models.ForeignKey(
+        Rate,
+        on_delete=models.PROTECT
+    )
+
+    start_date = models.DateField()
+    end_date = models.DateField()
+
+    night_price = models.DecimalField(
+        max_digits=12,
+        decimal_places=2
+    )
+
+    free_cancel_hours = models.PositiveIntegerField()
+
+    class Meta:
+        db_table = 'booking_rate_segment'
+        ordering = ['start_date']
+
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(
+                    start_date__lt=models.F('end_date')
+                ),
+                name='ck_segment_dates'
+            ),
+            models.CheckConstraint(
+                condition=models.Q(night_price__gte=0),
+                name='ck_segment_price'
+            ),
+            models.UniqueConstraint(
+                fields=['booking', 'start_date'],
+                name='uq_booking_segment_start'
+            )
+        ]
+
+    @property
+    def nights(self):
+        return (self.end_date - self.start_date).days
+
+    @property
+    def amount(self):
+        return self.night_price * self.nights

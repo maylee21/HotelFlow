@@ -46,6 +46,8 @@ urlpatterns = [
     path('rates/create/', views.rate_create, name='rate_create'),
 
     path('rates/<int:rate_id>/edit/', views.rate_edit, name='rate_edit'),
-    
+
     path('rates/<int:rate_id>/deactivate/', views.rate_deactivate, name='rate_deactivate'),
+
+    path('search/', views.room_search, name='room_search'),
 ]

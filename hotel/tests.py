@@ -8,7 +8,9 @@ from datetime import date, timedelta
 from decimal import Decimal
 from django.utils import timezone
 from django.urls import reverse
-from .services.pricing import find_rate, calculate_total
+from .services.pricing import find_rate, calculate_total, calculate_stay
+from django.core.exceptions import ValidationError
+from .services.reservations import search_rooms
 
 class UserModelTest(TestCase):
 
@@ -762,5 +764,191 @@ class RateManagementTest(TestCase):
         self.client.force_login(admin)
 
         response = self.client.get(reverse('rate_list'))
+
+        self.assertEqual(response.status_code, 403)
+
+class RoomSearchTest(TestCase):
+
+    def setUp(self):
+        self.today = timezone.localdate()
+
+        self.room_type = RoomType.objects.create(
+            name='Стандарт',
+            capacity=2
+        )
+
+        self.room = Room.objects.create(
+            number='101',
+            room_type=self.room_type
+        )
+
+        self.rate = Rate.objects.create(
+            room_type=self.room_type,
+            name='Базовый',
+            night_price=Decimal('3000.00'),
+            valid_from=self.today,
+            valid_to=self.today + timedelta(days=5),
+            free_cancel_hours=24
+        )
+
+    def create_second_rate(self):
+
+        return Rate.objects.create(
+            room_type=self.room_type,
+            name='Повышенный',
+            night_price=Decimal('3500.00'),
+            valid_from=self.today + timedelta(days=5),
+            valid_to=self.today + timedelta(days=11),
+            free_cancel_hours=48
+        )
+
+    def create_booking(self):
+
+        guest = Guest.objects.create(
+            full_name='Тестовый гость'
+        )
+
+        return Booking.objects.create(
+            guest=guest,
+            room=self.room,
+            rate=self.rate,
+            arrival=self.today + timedelta(days=1),
+            departure=self.today + timedelta(days=3),
+            total_amount=Decimal('6000.00')
+        )
+
+    def test_search_single_rate(self):
+
+        results = search_rooms(
+            self.today + timedelta(days=1),
+            self.today + timedelta(days=4)
+        )
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(
+            results[0]['total'],
+            Decimal('9000.00')
+        )
+
+    def test_search_multiple_rates(self):
+
+        second_rate = self.create_second_rate()
+
+        arrival = self.today + timedelta(days=3)
+        departure = self.today + timedelta(days=7)
+
+        results = search_rooms(arrival, departure)
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(len(results[0]['segments']), 2)
+        self.assertEqual(
+            results[0]['total'],
+            Decimal('13000.00')
+        )
+
+        quote = calculate_stay(
+            [self.rate, second_rate],
+            arrival,
+            departure
+        )
+
+        self.assertEqual(quote['cancel_hours'], 48)
+
+    def test_search_without_full_rate_coverage(self):
+
+        results = search_rooms(
+            self.today + timedelta(days=3),
+            self.today + timedelta(days=7)
+        )
+
+        self.assertEqual(len(results), 0)
+
+    def test_room_under_repair(self):
+
+        self.room.status = Room.Status.REPAIR
+        self.room.save()
+
+        results = search_rooms(
+            self.today + timedelta(days=1),
+            self.today + timedelta(days=3)
+        )
+
+        self.assertEqual(len(results), 0)
+
+    def test_overlapping_booking(self):
+
+        self.create_booking()
+
+        results = search_rooms(
+            self.today + timedelta(days=2),
+            self.today + timedelta(days=4)
+        )
+
+        self.assertEqual(len(results), 0)
+
+    def test_search_after_previous_checkout(self):
+
+        self.create_booking()
+
+        results = search_rooms(
+            self.today + timedelta(days=3),
+            self.today + timedelta(days=5)
+        )
+
+        self.assertEqual(len(results), 1)
+
+    def test_invalid_search_dates(self):
+
+        with self.assertRaises(ValidationError):
+            search_rooms(
+                self.today - timedelta(days=1),
+                self.today + timedelta(days=1)
+            )
+
+        with self.assertRaises(ValidationError):
+            search_rooms(
+                self.today + timedelta(days=2),
+                self.today + timedelta(days=1)
+            )
+
+    def test_guest_search_page(self):
+
+        user = User.objects.create_user(
+            email='search-guest@example.com',
+            password='HotelFlowTest123!'
+        )
+
+        self.client.force_login(user)
+
+        response = self.client.get(
+            reverse('room_search'),
+            {
+                'arrival': (
+                    self.today + timedelta(days=1)
+                ).isoformat(),
+                'departure': (
+                    self.today + timedelta(days=3)
+                ).isoformat()
+            }
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, '101')
+        self.assertEqual(
+            response.context['results'][0]['total'],
+            Decimal('6000.00')
+        )
+
+    def test_manager_cannot_search_as_guest(self):
+
+        manager = User.objects.create_user(
+            email='search-manager@example.com',
+            password='HotelFlowTest123!',
+            role=User.Role.MANAGER
+        )
+
+        self.client.force_login(manager)
+
+        response = self.client.get(reverse('room_search'))
 
         self.assertEqual(response.status_code, 403)
