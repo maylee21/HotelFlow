@@ -3,8 +3,8 @@ from django.contrib.auth.forms import (
     UserCreationForm,
     AuthenticationForm
 )
-
-from .models import User, RoomType, Room
+from .services.pricing import validate_rate_period
+from .models import User, RoomType, Room, Rate
 
 
 class RegistrationForm(UserCreationForm):
@@ -75,3 +75,55 @@ class RoomStatusForm(forms.Form):
             (Room.Status.REPAIR, 'Ремонт')
         ]
     )
+
+class RateForm(forms.ModelForm):
+
+    class Meta:
+        model = Rate
+
+        fields = [
+            'room_type',
+            'name',
+            'night_price',
+            'valid_from',
+            'valid_to',
+            'free_cancel_hours'
+        ]
+
+        labels = {
+            'room_type': 'Категория номера',
+            'name': 'Название тарифа',
+            'night_price': 'Стоимость за ночь, ₽',
+            'valid_from': 'Дата начала действия',
+            'valid_to': 'Дата окончания действия',
+            'free_cancel_hours': 'Бесплатная отмена за (часов)'
+        }
+
+        widgets = {
+            'valid_from': forms.DateInput(
+                format='%Y-%m-%d',
+                attrs={'type': 'date'}
+            ),
+            'valid_to': forms.DateInput(
+                format='%Y-%m-%d',
+                attrs={'type': 'date'}
+            )
+        }
+
+    def clean(self):
+
+        data = super().clean()
+
+        room_type = data.get('room_type')
+        valid_from = data.get('valid_from')
+        valid_to = data.get('valid_to')
+
+        if room_type and valid_from and valid_to:
+            validate_rate_period(
+                room_type.pk,
+                valid_from,
+                valid_to,
+                exclude_id=self.instance.pk
+            )
+
+        return data

@@ -5,16 +5,20 @@ from django.db import IntegrityError, transaction
 from django.db.models import Max
 from django.core.exceptions import ValidationError
 from django.contrib import messages
+from django.urls import reverse
+from django.views.decorators.http import require_POST
 
-from .models import User, Guest, Room
+from .models import User, Guest, Room, Rate
 from .forms import (
     RegistrationForm,
     RoomTypeForm,
     RoomForm,
-    RoomStatusForm
+    RoomStatusForm,
+    RateForm
 )
 from .decorators import role_required
 from .services.inventory import change_room_status
+from .services.pricing import replace_rate, create_rate, expire_rates
 
 
 def register(request):
@@ -188,3 +192,92 @@ def room_detail(request, room_id):
         'form': form,
         'history': history
     })
+
+@role_required(User.Role.MANAGER)
+def rate_list(request):
+
+    expire_rates()
+
+    rates = Rate.objects.select_related(
+        'room_type'
+    ).order_by('-active', '-valid_from')
+
+    return render(request, 'hotel/rate_list.html', {
+        'rates': rates
+    })
+
+
+@role_required(User.Role.MANAGER)
+def rate_create(request):
+
+    form = RateForm(request.POST or None)
+
+    if request.method == 'POST' and form.is_valid():
+
+        try:
+            create_rate(form.cleaned_data)
+
+        except ValidationError as error:
+            form.add_error(None, error)
+
+        else:
+            messages.success(
+                request, 'Тариф успешно создан.'
+            )
+
+            return redirect('rate_list')
+
+    return render(request, 'hotel/form.html', {
+        'form': form,
+        'title': 'Создание тарифа',
+        'back_url': reverse('rate_list')
+    })
+
+@role_required(User.Role.MANAGER)
+def rate_edit(request, rate_id):
+
+    expire_rates()
+
+    rate = get_object_or_404(Rate, pk=rate_id, active=True)
+
+    form = RateForm(request.POST or None, instance=rate)
+
+    if request.method == 'POST' and form.is_valid():
+
+        try:
+            replace_rate(
+                rate_id,
+                form.cleaned_data
+            )
+
+        except ValidationError as error:
+            form.add_error(None, error)
+
+        else:
+            messages.success(
+                request, 'Новая версия тарифа сохранена.'
+            )
+
+            return redirect('rate_list')
+
+    return render(request, 'hotel/form.html', {
+        'form': form,
+        'title': 'Изменение тарифа',
+        'back_url': reverse('rate_list')
+    })
+
+
+@role_required(User.Role.MANAGER)
+@require_POST
+def rate_deactivate(request, rate_id):
+
+    rate = get_object_or_404(Rate, pk=rate_id)
+
+    rate.active = False
+    rate.save(update_fields=['active'])
+
+    messages.success(
+        request, 'Тариф деактивирован.'
+    )
+
+    return redirect('rate_list')

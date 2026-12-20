@@ -4,10 +4,11 @@ from .models import (
     User, RoomType, Room, RoomStatusHistory,
     Guest, Rate, Booking, Service, Task, Payment
 )
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from django.utils import timezone
 from django.urls import reverse
+from .services.pricing import find_rate, calculate_total
 
 class UserModelTest(TestCase):
 
@@ -553,5 +554,213 @@ class RoomInventoryTest(TestCase):
         self.client.force_login(guest)
 
         response = self.client.get(reverse('room_list'))
+
+        self.assertEqual(response.status_code, 403)
+
+class RateManagementTest(TestCase):
+
+    def setUp(self):
+        self.manager = User.objects.create_user(
+            email='rate-manager@example.com',
+            password='HotelFlowTest123!',
+            role=User.Role.MANAGER
+        )
+
+        self.client.force_login(self.manager)
+
+        self.room_type = RoomType.objects.create(
+            name='Стандарт',
+            capacity=2
+        )
+
+        self.today = timezone.localdate()
+
+    def rate_data(self, **kwargs):
+
+        data = {
+            'room_type': self.room_type.pk,
+            'name': 'Базовый',
+            'night_price': Decimal('3000.00'),
+            'valid_from': self.today,
+            'valid_to': self.today + timedelta(days=10),
+            'free_cancel_hours': 24
+        }
+
+        data.update(kwargs)
+
+        return data
+
+    def create_rate(self):
+
+        return Rate.objects.create(
+            room_type=self.room_type,
+            name='Базовый',
+            night_price=Decimal('3000.00'),
+            valid_from=self.today,
+            valid_to=self.today + timedelta(days=10),
+            free_cancel_hours=24
+        )
+
+    def test_create_rate(self):
+        response = self.client.post(
+            reverse('rate_create'),
+            self.rate_data()
+        )
+
+        self.assertRedirects(response, reverse('rate_list'))
+        self.assertEqual(Rate.objects.count(), 1)
+
+    def test_overlapping_rates(self):
+        self.create_rate()
+
+        response = self.client.post(
+            reverse('rate_create'),
+            self.rate_data(name='Летний')
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(Rate.objects.count(), 1)
+
+    def test_adjacent_rate_periods(self):
+        self.create_rate()
+
+        response = self.client.post(
+            reverse('rate_create'),
+            self.rate_data(
+                name='Следующий тариф',
+                valid_from=self.today + timedelta(days=10),
+                valid_to=self.today + timedelta(days=20)
+            )
+        )
+
+        self.assertRedirects(response, reverse('rate_list'))
+        self.assertEqual(Rate.objects.count(), 2)
+
+    def test_rates_for_different_categories(self):
+        self.create_rate()
+
+        another_type = RoomType.objects.create(
+            name='Люкс',
+            capacity=4
+        )
+
+        response = self.client.post(
+            reverse('rate_create'),
+            self.rate_data(room_type=another_type.pk)
+        )
+
+        self.assertRedirects(response, reverse('rate_list'))
+        self.assertEqual(Rate.objects.count(), 2)
+
+    def test_expired_rate_creation(self):
+        for end_date in [
+            self.today - timedelta(days=1),
+            self.today
+        ]:
+            with self.subTest(end_date=end_date):
+                response = self.client.post(
+                    reverse('rate_create'),
+                    self.rate_data(
+                        valid_from=self.today - timedelta(days=10),
+                        valid_to=end_date
+                    )
+                )
+
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(Rate.objects.count(), 0)
+
+    def test_rate_versioning(self):
+        old_rate = self.create_rate()
+
+        response = self.client.post(
+            reverse('rate_edit', args=[old_rate.pk]),
+            self.rate_data(
+                night_price=Decimal('3500.00')
+            )
+        )
+
+        self.assertRedirects(response, reverse('rate_list'))
+
+        old_rate.refresh_from_db()
+
+        self.assertFalse(old_rate.active)
+        self.assertEqual(
+            old_rate.night_price,
+            Decimal('3000.00')
+        )
+
+        new_rate = Rate.objects.get(active=True)
+
+        self.assertEqual(
+            new_rate.night_price,
+            Decimal('3500.00')
+        )
+
+    def test_deactivate_and_create_rate(self):
+        rate = self.create_rate()
+
+        self.client.post(
+            reverse('rate_deactivate', args=[rate.pk])
+        )
+
+        rate.refresh_from_db()
+        self.assertFalse(rate.active)
+
+        response = self.client.post(
+            reverse('rate_create'),
+            self.rate_data(name='Новый тариф')
+        )
+
+        self.assertRedirects(response, reverse('rate_list'))
+        self.assertEqual(
+            Rate.objects.filter(active=True).count(),
+            1
+        )
+
+    def test_find_rate_and_calculate_total(self):
+        rate = self.create_rate()
+
+        arrival = self.today + timedelta(days=1)
+        departure = self.today + timedelta(days=4)
+
+        selected_rate = find_rate(
+            self.room_type.pk,
+            arrival,
+            departure
+        )
+
+        self.assertEqual(selected_rate, rate)
+
+        self.assertEqual(
+            calculate_total(selected_rate, arrival, departure),
+            Decimal('9000.00')
+        )
+
+    def test_automatic_rate_expiration(self):
+        rate = Rate.objects.create(
+            room_type=self.room_type,
+            name='Истёкший тариф',
+            night_price=Decimal('2000.00'),
+            valid_from=self.today - timedelta(days=10),
+            valid_to=self.today,
+            active=True
+        )
+
+        self.client.get(reverse('rate_list'))
+
+        rate.refresh_from_db()
+
+        self.assertFalse(rate.active)
+
+    def test_admin_cannot_manage_rates(self):
+        admin = User.objects.create_user(
+            email='rate-admin@example.com',
+            password='HotelFlowTest123!',
+            role=User.Role.ADMIN
+        )
+
+        self.client.force_login(admin)
+
+        response = self.client.get(reverse('rate_list'))
 
         self.assertEqual(response.status_code, 403)

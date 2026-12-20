@@ -38,6 +38,14 @@ urlpatterns = [
     path('rooms/create/', views.room_create, name='room_create'),
 
     path('rooms/types/create/', views.room_type_create, name='room_type_create'),
-    
+
     path('rooms/<int:room_id>/', views.room_detail, name='room_detail'),
+
+    path('rates/', views.rate_list, name='rate_list'),
+
+    path('rates/create/', views.rate_create, name='rate_create'),
+
+    path('rates/<int:rate_id>/edit/', views.rate_edit, name='rate_edit'),
+    
+    path('rates/<int:rate_id>/deactivate/', views.rate_deactivate, name='rate_deactivate'),
 ]

@@ -349,3 +349,14 @@ tbody tr:hover {
     padding: 8px 14px;
     font-size: 14px;
 }
+
+.table-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.table-actions form {
+    margin: 0;
+}
