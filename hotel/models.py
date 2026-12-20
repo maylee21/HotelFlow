@@ -336,3 +336,232 @@ class Booking(models.Model):
 
     def __str__(self):
         return f'Бронирование №{self.pk}'
+
+class Service(models.Model):
+
+    name = models.CharField(max_length=100, unique=True)
+
+    price = models.DecimalField(
+        max_digits=12,
+        decimal_places=2
+    )
+
+    active = models.BooleanField(default=True)
+
+    class Meta:
+        db_table = 'service'
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(price__gte=0),
+                name='ck_service_price'
+            )
+        ]
+
+    def __str__(self):
+        return self.name
+
+class Task(models.Model):
+
+    class Kind(models.TextChoices):
+        CLEANING = 'cleaning', 'Уборка'
+        DELIVERY = 'delivery', 'Доставка'
+        REPAIR = 'repair', 'Ремонт'
+        OTHER = 'other', 'Другое'
+
+    class Status(models.TextChoices):
+        CREATED = 'created', 'Новая'
+        IN_PROGRESS = 'in_progress', 'В работе'
+        COMPLETED = 'completed', 'Выполнена'
+        CANCELLED = 'cancelled', 'Отменена'
+
+    room = models.ForeignKey(
+        Room,
+        on_delete=models.PROTECT
+    )
+
+    booking = models.ForeignKey(
+        Booking,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='tasks'
+    )
+
+    service = models.ForeignKey(
+        Service,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True
+    )
+
+    assignee = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True
+    )
+
+    kind = models.CharField(
+        max_length=12,
+        choices=Kind.choices
+    )
+
+    status = models.CharField(
+        max_length=12,
+        choices=Status.choices,
+        default=Status.CREATED
+    )
+
+    description = models.TextField()
+    due_at = models.DateTimeField()
+    completed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    quantity = models.PositiveIntegerField(
+        null=True,
+        blank=True
+    )
+
+    unit_price = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        null=True,
+        blank=True
+    )
+
+    class Meta:
+        db_table = 'task'
+
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(
+                        service__isnull=True,
+                        quantity__isnull=True,
+                        unit_price__isnull=True
+                    )
+                    | models.Q(
+                        service__isnull=False,
+                        booking__isnull=False,
+                        quantity__isnull=False,
+                        quantity__gt=0,
+                        unit_price__isnull=False,
+                        unit_price__gte=0
+                    )
+                ),
+                name='ck_task_service'
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(
+                        status='completed',
+                        completed_at__isnull=False
+                    )
+                    | models.Q(
+                        status__in=[
+                            'created',
+                            'in_progress',
+                            'cancelled'
+                        ],
+                        completed_at__isnull=True
+                    )
+                ),
+                name='ck_task_completion'
+            )
+        ]
+
+    def __str__(self):
+        return self.description
+
+class Payment(models.Model):
+
+    class Method(models.TextChoices):
+        ONLINE = 'online', 'Онлайн'
+        ON_SITE = 'on_site', 'При заселении'
+
+    class Status(models.TextChoices):
+        PENDING = 'pending', 'Ожидает оплаты'
+        PAID = 'paid', 'Оплачен'
+        FAILED = 'failed', 'Ошибка оплаты'
+        CANCELLED = 'cancelled', 'Отменён'
+        REFUNDED = 'refunded', 'Возвращён'
+
+    booking = models.ForeignKey(
+        Booking,
+        on_delete=models.PROTECT,
+        related_name='payments'
+    )
+
+    amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2
+    )
+
+    method = models.CharField(
+        max_length=10,
+        choices=Method.choices
+    )
+
+    status = models.CharField(
+        max_length=12,
+        choices=Status.choices,
+        default=Status.PENDING
+    )
+
+    provider_ref = models.CharField(
+        max_length=100,
+        unique=True,
+        null=True,
+        blank=True
+    )
+
+    idempotency_key = models.CharField(
+        max_length=100,
+        unique=True
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    paid_at = models.DateTimeField(null=True, blank=True)
+    refunded_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'payment'
+
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(amount__gt=0),
+                name='ck_payment_amount'
+            ),
+            models.UniqueConstraint(
+                fields=['booking'],
+                condition=models.Q(status='paid'),
+                name='uq_payment_paid_booking'
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(
+                        status='paid',
+                        paid_at__isnull=False,
+                        refunded_at__isnull=True
+                    )
+                    | models.Q(
+                        status='refunded',
+                        paid_at__isnull=False,
+                        refunded_at__isnull=False
+                    )
+                    | models.Q(
+                        status__in=[
+                            'pending',
+                            'failed',
+                            'cancelled'
+                        ],
+                        paid_at__isnull=True,
+                        refunded_at__isnull=True
+                    )
+                ),
+                name='ck_payment_lifecycle'
+            )
+        ]
+
+    def __str__(self):
+        return f'Платёж №{self.pk}'

@@ -1,0 +1,14 @@
+{% extends 'hotel/base.html' %}
+
+{% block title %}{{ title }} — HotelFlow{% endblock %}
+
+{% block content %}
+<section class="dashboard">
+    <h1>{{ title }}</h1>
+
+    <p>Вы успешно вошли в систему.</p>
+
+    <p>Email: {{ user.email }}</p>
+    <p>Роль: {{ user.get_role_display }}</p>
+</section>
+{% endblock %}

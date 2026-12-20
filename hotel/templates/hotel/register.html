@@ -1,0 +1,23 @@
+{% extends 'hotel/base.html' %}
+
+{% block title %}Регистрация — HotelFlow{% endblock %}
+
+{% block content %}
+<section class="auth-card">
+    <h1>Регистрация гостя</h1>
+
+    <form method="post">
+        {% csrf_token %}
+        {{ form.as_p }}
+
+        <button type="submit">
+            Зарегистрироваться
+        </button>
+    </form>
+
+    <p class="auth-link">
+        Уже есть аккаунт?
+        <a href="{% url 'login' %}">Войти</a>
+    </p>
+</section>
+{% endblock %}
