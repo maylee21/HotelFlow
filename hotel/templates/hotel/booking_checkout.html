@@ -1,0 +1,87 @@
+{% extends 'hotel/base.html' %}
+
+{% block title %}Оформление бронирования — HotelFlow{% endblock %}
+
+{% block content %}
+<section class="auth-card">
+
+    <h1>Оформление бронирования</h1>
+
+    <h2>{{ room.room_type.name }} — №{{ room.number }}</h2>
+
+    <p>Дата заезда: {{ arrival|date:"d.m.Y" }}</p>
+    <p>Дата выезда: {{ departure|date:"d.m.Y" }}</p>
+
+    <div class="rate-breakdown">
+
+        {% for segment in quote.segments %}
+
+            <div class="rate-segment">
+                <strong>{{ segment.rate.name }}</strong>
+
+                <p>
+                    {{ segment.start_date|date:"d.m.Y" }}
+                    —
+                    {{ segment.end_date|date:"d.m.Y" }}
+                </p>
+
+                <p>
+                    {{ segment.nights }} ноч. ×
+                    {{ segment.night_price }} ₽
+                </p>
+            </div>
+
+        {% endfor %}
+
+    </div>
+
+    <p>
+        Бесплатная отмена не позднее чем за
+        {{ quote.cancel_hours }} ч. до заезда.
+    </p>
+
+    <div class="room-price">
+        {{ quote.total }} ₽
+    </div>
+
+    <p class="muted">
+        Стоимость за {{ quote.nights }} ноч.
+    </p>
+
+    <div class="payment-notice">
+        <strong>Тестовый платёжный провайдер</strong>
+        <p>Реальные денежные средства не списываются.</p>
+    </div>
+
+    <form method="post" class="payment-actions">
+
+        {% csrf_token %}
+
+        <input type="hidden" name="token" value="{{ token }}">
+
+        <button type="submit" name="action" value="pay">
+            {% if quote.total == 0 %}
+                Подтвердить бронирование
+            {% else %}
+                Оплатить {{ quote.total }} ₽
+            {% endif %}
+        </button>
+
+        <button type="submit"
+                name="action"
+                value="fail"
+                class="button-secondary">
+            Отменить оформление
+        </button>
+
+    </form>
+
+    <p class="auth-link">
+        <a class="button-link button-secondary"
+           href="{% url 'room_search' %}">
+            Назад к поиску
+        </a>
+    </p>
+
+</section>
+{% endblock %}

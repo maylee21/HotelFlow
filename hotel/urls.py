@@ -50,4 +50,10 @@ urlpatterns = [
     path('rates/<int:rate_id>/deactivate/', views.rate_deactivate, name='rate_deactivate'),
 
     path('search/', views.room_search, name='room_search'),
+
+    path('booking/checkout/<int:room_id>/', views.booking_checkout, name='booking_checkout'),
+
+    path('bookings/', views.booking_list, name='booking_list'),
+    
+    path('bookings/<int:booking_id>/', views.booking_detail, name='booking_detail'),
 ]

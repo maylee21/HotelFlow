@@ -1,16 +1,32 @@
-from django.test import TestCase
-from django.db import IntegrityError, transaction
-from .models import (
-    User, RoomType, Room, RoomStatusHistory,
-    Guest, Rate, Booking, Service, Task, Payment
-)
 from datetime import date, timedelta
 from decimal import Decimal
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
+from django.test import TestCase, TransactionTestCase
+from django.db import IntegrityError, transaction, connections
 from django.utils import timezone
 from django.urls import reverse
-from .services.pricing import find_rate, calculate_total, calculate_stay
 from django.core.exceptions import ValidationError
-from .services.reservations import search_rooms
+
+from .models import (
+    User, RoomType, Room, RoomStatusHistory,
+    Guest, Rate, Booking, Service, Task,
+    Payment, BookingRateSegment
+)
+
+from .services.pricing import (
+    find_rate,
+    calculate_total,
+    calculate_stay
+)
+
+from .services.reservations import (
+    search_rooms,
+    quote_room,
+    quote_snapshot,
+    create_direct_booking
+)
 
 class UserModelTest(TestCase):
 
@@ -952,3 +968,302 @@ class RoomSearchTest(TestCase):
         response = self.client.get(reverse('room_search'))
 
         self.assertEqual(response.status_code, 403)
+
+
+class BookingCheckoutTest(TestCase):
+
+    def setUp(self):
+
+        self.today = timezone.localdate()
+
+        self.user = User.objects.create_user(
+            email='booking-guest@example.com',
+            password='HotelFlowTest123!'
+        )
+
+        self.guest = Guest.objects.create(
+            user=self.user,
+            full_name='Тестовый гость',
+            email=self.user.email
+        )
+
+        self.client.force_login(self.user)
+
+        self.room_type = RoomType.objects.create(
+            name='Стандарт',
+            capacity=2
+        )
+
+        self.room = Room.objects.create(
+            number='101',
+            room_type=self.room_type
+        )
+
+        self.rate = Rate.objects.create(
+            room_type=self.room_type,
+            name='Базовый',
+            night_price=Decimal('3000.00'),
+            valid_from=self.today,
+            valid_to=self.today + timedelta(days=5),
+            free_cancel_hours=24
+        )
+
+        Rate.objects.create(
+            room_type=self.room_type,
+            name='Повышенный',
+            night_price=Decimal('3500.00'),
+            valid_from=self.today + timedelta(days=5),
+            valid_to=self.today + timedelta(days=10),
+            free_cancel_hours=48
+        )
+
+        self.arrival = self.today + timedelta(days=3)
+        self.departure = self.today + timedelta(days=7)
+
+    def checkout_token(self):
+
+        response = self.client.get(
+            reverse('booking_checkout', args=[self.room.pk]),
+            {
+                'arrival': self.arrival.isoformat(),
+                'departure': self.departure.isoformat()
+            }
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        return response.context['token']
+
+    def pay(self, token):
+
+        return self.client.post(
+            reverse('booking_checkout', args=[self.room.pk]),
+            {
+                'token': token,
+                'action': 'pay'
+            }
+        )
+
+    def test_successful_booking(self):
+
+        response = self.pay(self.checkout_token())
+
+        booking = Booking.objects.get()
+
+        self.assertRedirects(
+            response,
+            reverse('booking_detail', args=[booking.pk])
+        )
+
+        self.assertEqual(
+            booking.status,
+            Booking.Status.CONFIRMED
+        )
+
+        self.assertEqual(
+            booking.total_amount,
+            Decimal('13000.00')
+        )
+
+        self.assertEqual(booking.cancel_hours, 48)
+        self.assertEqual(booking.rate_segments.count(), 2)
+
+        payment = booking.payments.get()
+
+        self.assertEqual(payment.status, Payment.Status.PAID)
+        self.assertEqual(payment.amount, Decimal('13000.00'))
+
+    def test_cancel_checkout(self):
+
+        self.client.post(
+            reverse('booking_checkout', args=[self.room.pk]),
+            {
+                'token': self.checkout_token(),
+                'action': 'fail'
+            }
+        )
+
+        self.assertEqual(Booking.objects.count(), 0)
+        self.assertEqual(Payment.objects.count(), 0)
+
+    def test_repeated_payment(self):
+
+        token = self.checkout_token()
+
+        self.pay(token)
+        self.pay(token)
+
+        self.assertEqual(Booking.objects.count(), 1)
+        self.assertEqual(Payment.objects.count(), 1)
+
+    def test_price_changed_before_payment(self):
+
+        token = self.checkout_token()
+
+        self.rate.night_price = Decimal('4000.00')
+        self.rate.save()
+
+        response = self.pay(token)
+
+        self.assertRedirects(response, reverse('room_search'))
+        self.assertEqual(Booking.objects.count(), 0)
+        self.assertEqual(Payment.objects.count(), 0)
+
+    def test_room_became_unavailable(self):
+
+        token = self.checkout_token()
+
+        another_guest = Guest.objects.create(
+            full_name='Другой гость'
+        )
+
+        Booking.objects.create(
+            guest=another_guest,
+            room=self.room,
+            rate=self.rate,
+            arrival=self.arrival,
+            departure=self.departure,
+            total_amount=Decimal('13000.00')
+        )
+
+        response = self.pay(token)
+
+        self.assertRedirects(response, reverse('room_search'))
+        self.assertEqual(Booking.objects.count(), 1)
+        self.assertEqual(Payment.objects.count(), 0)
+
+    def test_invalid_checkout_token(self):
+
+        token = self.checkout_token()
+
+        response = self.pay(token + 'invalid')
+
+        self.assertRedirects(response, reverse('room_search'))
+        self.assertEqual(Booking.objects.count(), 0)
+
+    def test_cannot_view_another_guest_booking(self):
+
+        self.pay(self.checkout_token())
+
+        booking = Booking.objects.get()
+
+        another_user = User.objects.create_user(
+            email='another-guest@example.com',
+            password='HotelFlowTest123!'
+        )
+
+        self.client.force_login(another_user)
+
+        response = self.client.get(
+            reverse('booking_detail', args=[booking.pk])
+        )
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_cannot_use_another_guest_token(self):
+
+        token = self.checkout_token()
+
+        another_user = User.objects.create_user(
+            email='token-guest@example.com',
+            password='HotelFlowTest123!'
+        )
+
+        self.client.force_login(another_user)
+
+        response = self.pay(token)
+
+        self.assertRedirects(response, reverse('room_search'))
+        self.assertEqual(Booking.objects.count(), 0)
+
+class ConcurrentBookingTest(TransactionTestCase):
+
+    def test_concurrent_booking(self):
+
+        today = timezone.localdate()
+
+        room_type = RoomType.objects.create(
+            name='Стандарт',
+            capacity=2
+        )
+
+        room = Room.objects.create(
+            number='101',
+            room_type=room_type
+        )
+
+        Rate.objects.create(
+            room_type=room_type,
+            name='Базовый',
+            night_price=Decimal('3000.00'),
+            valid_from=today,
+            valid_to=today + timedelta(days=30)
+        )
+
+        first_guest = Guest.objects.create(
+            full_name='Первый гость'
+        )
+
+        second_guest = Guest.objects.create(
+            full_name='Второй гость'
+        )
+
+        arrival = today + timedelta(days=1)
+        departure = today + timedelta(days=3)
+
+        expected_quote = quote_snapshot(
+            quote_room(room, arrival, departure)
+        )
+
+        barrier = Barrier(2)
+
+        def attempt_booking(guest_id, key):
+
+            try:
+                guest = Guest.objects.get(pk=guest_id)
+
+                barrier.wait(timeout=10)
+
+                create_direct_booking(
+                    guest=guest,
+                    room_id=room.pk,
+                    arrival=arrival,
+                    departure=departure,
+                    expected_quote=expected_quote,
+                    idempotency_key=key
+                )
+
+                return True
+
+            except ValidationError:
+
+                return False
+
+            finally:
+
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+
+            first = executor.submit(
+                attempt_booking,
+                first_guest.pk,
+                'concurrent-payment-1'
+            )
+
+            second = executor.submit(
+                attempt_booking,
+                second_guest.pk,
+                'concurrent-payment-2'
+            )
+
+            results = [
+                first.result(timeout=30),
+                second.result(timeout=30)
+            ]
+
+        self.assertEqual(results.count(True), 1)
+        self.assertEqual(results.count(False), 1)
+
+        self.assertEqual(Booking.objects.count(), 1)
+        self.assertEqual(Payment.objects.count(), 1)

@@ -428,3 +428,55 @@ tbody tr:hover {
     margin: 6px 0;
     font-size: 14px;
 }
+
+/* Бронирования и оплата */
+
+.payment-notice {
+    background: var(--header-bg);
+    color: var(--header);
+    padding: 16px;
+    border-radius: 8px;
+    margin: 24px 0;
+}
+
+.payment-notice p {
+    margin-bottom: 0;
+}
+
+.payment-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.status-confirmed,
+.status-paid {
+    background: #e2f1e4;
+    color: #30663a;
+}
+
+.status-checked_in {
+    background: var(--header-bg);
+    color: var(--header);
+}
+
+.status-completed {
+    background: #e5e7eb;
+    color: #4b5563;
+}
+
+.status-cancelled,
+.status-failed {
+    background: #fce4e4;
+    color: #a63d30;
+}
+
+.status-refunded {
+    background: #fff0cf;
+    color: #86601d;
+}
+
+.message.error {
+    background: #fce4e4;
+    color: #a63d30;
+}

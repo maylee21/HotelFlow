@@ -1,0 +1,71 @@
+{% extends 'hotel/base.html' %}
+
+{% block title %}Мои бронирования — HotelFlow{% endblock %}
+
+{% block content %}
+<section class="dashboard">
+
+    <div class="page-heading">
+        <h1>Мои бронирования</h1>
+
+        <a class="button-link" href="{% url 'room_search' %}">
+            Найти номер
+        </a>
+    </div>
+
+    <div class="table-container">
+        <table>
+            <thead>
+                <tr>
+                    <th>Бронирование</th>
+                    <th>Номер</th>
+                    <th>Заезд</th>
+                    <th>Выезд</th>
+                    <th>Стоимость</th>
+                    <th>Статус</th>
+                    <th>Действие</th>
+                </tr>
+            </thead>
+
+            <tbody>
+                {% for booking in bookings %}
+                    <tr>
+                        <td>№{{ booking.pk }}</td>
+                        <td>{{ booking.room.number }}</td>
+                        <td>{{ booking.arrival|date:"d.m.Y" }}</td>
+                        <td>{{ booking.departure|date:"d.m.Y" }}</td>
+                        <td>{{ booking.total_amount }} ₽</td>
+
+                        <td>
+                            <span class="status status-{{ booking.status }}">
+                                {{ booking.get_status_display }}
+                            </span>
+                        </td>
+
+                        <td>
+                            <a class="button-link button-secondary button-small"
+                               href="{% url 'booking_detail' booking.pk %}">
+                                Открыть
+                            </a>
+                        </td>
+                    </tr>
+
+                {% empty %}
+                    <tr>
+                        <td colspan="7">У вас пока нет бронирований.</td>
+                    </tr>
+
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+
+    <p>
+        <a class="button-link button-secondary"
+           href="{% url 'home' %}">
+            Назад в личный кабинет
+        </a>
+    </p>
+
+</section>
+{% endblock %}

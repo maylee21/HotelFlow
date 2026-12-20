@@ -1,0 +1,88 @@
+{% extends 'hotel/base.html' %}
+
+{% block title %}Бронирование №{{ booking.pk }} — HotelFlow{% endblock %}
+
+{% block content %}
+<section class="dashboard">
+
+    <h1>Бронирование №{{ booking.pk }}</h1>
+
+    <p>
+        Статус:
+        <span class="status status-{{ booking.status }}">
+            {{ booking.get_status_display }}
+        </span>
+    </p>
+
+    <p>Гость: {{ booking.guest.full_name }}</p>
+    <p>Номер: {{ booking.room.number }}</p>
+    <p>Категория: {{ booking.room.room_type.name }}</p>
+    <p>Дата заезда: {{ booking.arrival|date:"d.m.Y" }}</p>
+    <p>Дата выезда: {{ booking.departure|date:"d.m.Y" }}</p>
+
+    <h2>Расчёт стоимости</h2>
+
+    <div class="table-container">
+        <table>
+            <thead>
+                <tr>
+                    <th>Тариф</th>
+                    <th>Период</th>
+                    <th>Количество ночей</th>
+                    <th>Цена за ночь</th>
+                    <th>Сумма</th>
+                </tr>
+            </thead>
+
+            <tbody>
+                {% for segment in segments %}
+                    <tr>
+                        <td>{{ segment.rate.name }}</td>
+
+                        <td>
+                            {{ segment.start_date|date:"d.m.Y" }}
+                            —
+                            {{ segment.end_date|date:"d.m.Y" }}
+                        </td>
+
+                        <td>{{ segment.nights }}</td>
+                        <td>{{ segment.night_price }} ₽</td>
+                        <td>{{ segment.amount }} ₽</td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+
+    <div class="room-price">
+        Итого: {{ booking.total_amount }} ₽
+    </div>
+
+    <h2>Информация об оплате</h2>
+
+    {% for payment in payments %}
+
+        <p>
+            Платёж №{{ payment.pk }}:
+            {{ payment.amount }} ₽
+        </p>
+
+        <p>
+            <span class="status status-{{ payment.status }}">
+                {{ payment.get_status_display }}
+            </span>
+        </p>
+
+    {% empty %}
+        <p>Платежи отсутствуют.</p>
+    {% endfor %}
+
+    <p>
+        <a class="button-link button-secondary"
+           href="{% url 'booking_list' %}">
+            Назад к бронированиям
+        </a>
+    </p>
+
+</section>
+{% endblock %}

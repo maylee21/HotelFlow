@@ -84,7 +84,11 @@
                     <p class="muted">
                         Стоимость за {{ result.nights }} ноч.
                     </p>
-
+                
+                    <a class="button-link"
+                        href="{% url 'booking_checkout' result.room.pk %}?arrival={{ form.cleaned_data.arrival|date:'Y-m-d' }}&amp;departure={{ form.cleaned_data.departure|date:'Y-m-d' }}">
+                        Забронировать
+                    </a>
                 </article>
 
             {% empty %}

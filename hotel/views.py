@@ -1,14 +1,18 @@
+from datetime import date
+from uuid import uuid4
+
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib.auth import login
 from django.contrib.auth.decorators import login_required
 from django.db import IntegrityError, transaction
 from django.db.models import Max
 from django.core.exceptions import ValidationError
+from django.core import signing
 from django.contrib import messages
 from django.urls import reverse
 from django.views.decorators.http import require_POST
 
-from .models import User, Guest, Room, Rate
+from .models import User, Guest, Room, Rate, Booking
 from .forms import (
     RegistrationForm,
     RoomTypeForm,
@@ -20,7 +24,12 @@ from .forms import (
 from .decorators import role_required
 from .services.inventory import change_room_status
 from .services.pricing import replace_rate, create_rate, expire_rates
-from .services.reservations import search_rooms
+from .services.reservations import (
+    search_rooms,
+    quote_room,
+    quote_snapshot,
+    create_direct_booking
+)
 
 
 def register(request):
@@ -305,4 +314,159 @@ def room_search(request):
         'form': form,
         'results': results,
         'searched': searched
+    })
+
+@role_required(User.Role.GUEST)
+def booking_checkout(request, room_id):
+
+    room = get_object_or_404(Room, pk=room_id)
+
+    if request.method == 'POST':
+
+        try:
+            data = signing.loads(
+                request.POST.get('token', ''),
+                salt='hotelflow.checkout',
+                max_age=1800
+            )
+
+            if (
+                data['user_id'] != request.user.pk
+                or data['room_id'] != room.pk
+            ):
+                raise ValueError
+
+            arrival = date.fromisoformat(data['arrival'])
+            departure = date.fromisoformat(data['departure'])
+
+        except (signing.BadSignature, ValueError, KeyError, TypeError):
+
+            messages.error(
+                request,
+                'Запрос недействителен. Выполните поиск повторно.'
+            )
+
+            return redirect('room_search')
+
+        if request.POST.get('action') != 'pay':
+
+            messages.error(
+                request,
+                'Оплата не выполнена. Бронирование не создано.'
+            )
+
+            return redirect('room_search')
+
+        guest = get_object_or_404(
+            Guest,
+            user=request.user
+        )
+
+        try:
+            booking = create_direct_booking(
+                guest=guest,
+                room_id=room.pk,
+                arrival=arrival,
+                departure=departure,
+                expected_quote=data['quote'],
+                idempotency_key=data['payment_key']
+            )
+
+        except ValidationError as error:
+
+            messages.error(request, ' '.join(error.messages))
+
+            return redirect('room_search')
+
+        except IntegrityError:
+
+            messages.error(
+                request,
+                'Не удалось создать бронирование. '
+                'Выполните поиск повторно.'
+            )
+
+            return redirect('room_search')
+
+        messages.success(
+            request, 'Бронирование успешно подтверждено.'
+        )
+
+        return redirect(
+            'booking_detail',
+            booking_id=booking.pk
+        )
+
+    form = RoomSearchForm(request.GET)
+
+    if not form.is_valid():
+
+        messages.error(
+            request, 'Выберите корректные даты проживания.'
+        )
+
+        return redirect('room_search')
+
+    arrival = form.cleaned_data['arrival']
+    departure = form.cleaned_data['departure']
+
+    try:
+        quote = quote_room(room, arrival, departure)
+
+    except ValidationError as error:
+
+        messages.error(request, ' '.join(error.messages))
+
+        return redirect('room_search')
+
+    token = signing.dumps(
+        {
+            'user_id': request.user.pk,
+            'room_id': room.pk,
+            'arrival': arrival.isoformat(),
+            'departure': departure.isoformat(),
+            'quote': quote_snapshot(quote),
+            'payment_key': uuid4().hex
+        },
+        salt='hotelflow.checkout'
+    )
+
+    return render(request, 'hotel/booking_checkout.html', {
+        'room': room,
+        'arrival': arrival,
+        'departure': departure,
+        'quote': quote,
+        'token': token
+    })
+
+@role_required(User.Role.GUEST)
+def booking_list(request):
+
+    bookings = Booking.objects.filter(
+        guest__user=request.user
+    ).select_related(
+        'room', 'room__room_type'
+    ).order_by('-created_at')
+
+    return render(request, 'hotel/booking_list.html', {
+        'bookings': bookings
+    })
+
+
+@role_required(User.Role.GUEST)
+def booking_detail(request, booking_id):
+
+    booking = get_object_or_404(
+        Booking,
+        pk=booking_id,
+        guest__user=request.user
+    )
+
+    segments = booking.rate_segments.select_related('rate')
+    payments = booking.payments.order_by('-created_at')
+
+    return render(request, 'hotel/booking_detail.html', {
+        'booking': booking,
+        'segments': segments,
+        'payments': payments
     })
