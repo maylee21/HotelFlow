@@ -72,4 +72,12 @@ urlpatterns = [
     path('administration/bookings/<int:booking_id>/checkin/', views.booking_checkin, name='booking_checkin'),
 
     path('administration/bookings/<int:booking_id>/checkout/', views.admin_booking_checkout, name='admin_booking_checkout'),
+
+    path('administration/tasks/', views.admin_task_list, name='admin_task_list'),
+
+    path('administration/tasks/<int:task_id>/assign/', views.admin_task_assign, name='admin_task_assign'),
+
+    path('staff/tasks/', views.staff_task_list, name='staff_task_list'),
+    
+    path('staff/tasks/<int:task_id>/status/', views.staff_task_status, name='staff_task_status'),
 ]

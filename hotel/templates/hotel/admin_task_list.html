@@ -1,0 +1,107 @@
+{% extends 'hotel/base.html' %}
+
+{% block title %}Управление задачами — HotelFlow{% endblock %}
+
+{% block content %}
+<section class="dashboard">
+
+    <h1>Управление задачами</h1>
+
+    <div class="table-container">
+
+        <table>
+
+            <thead>
+                <tr>
+                    <th>№</th>
+                    <th>Тип</th>
+                    <th>Номер</th>
+                    <th>Описание</th>
+                    <th>Срок выполнения</th>
+                    <th>Исполнитель</th>
+                    <th>Статус</th>
+                    <th>Действие</th>
+                </tr>
+            </thead>
+
+            <tbody>
+
+                {% for task in tasks %}
+
+                    <tr class="{% if task.is_overdue %}task-overdue{% endif %}">
+
+                        <td>{{ task.pk }}</td>
+                        <td>{{ task.get_kind_display }}</td>
+                        <td>{{ task.room.number }}</td>
+                        <td>{{ task.description }}</td>
+
+                        <td>
+                            {{ task.due_at|date:"d.m.Y H:i" }}
+
+                            {% if task.is_overdue %}
+                                <span class="overdue-label">
+                                    Просрочена
+                                </span>
+                            {% endif %}
+                        </td>
+
+                        <td>
+                            {{ task.assignee.email|default:"Не назначен" }}
+                        </td>
+
+                        <td>
+                            <span class="status status-{{ task.status }}">
+                                {{ task.get_status_display }}
+                            </span>
+                        </td>
+
+                        <td>
+
+                            {% if task.can_assign %}
+
+                                <a class="button-link button-small" href="{% url 'admin_task_assign' task.pk %}">
+
+                                    {% if task.assignee %}
+                                        Переназначить
+                                    {% else %}
+                                        Назначить
+                                    {% endif %}
+
+                                </a>
+
+                            {% else %}
+
+                                —
+
+                            {% endif %}
+
+                        </td>
+
+                    </tr>
+
+                {% empty %}
+
+                    <tr>
+                        <td colspan="8">
+                            Задачи отсутствуют.
+                        </td>
+                    </tr>
+
+                {% endfor %}
+
+            </tbody>
+
+        </table>
+
+    </div>
+
+    <div class="actions">
+
+        <a class="button-link button-secondary" href="{% url 'home' %}">
+            Назад в личный кабинет
+        </a>
+
+    </div>
+
+</section>
+{% endblock %}

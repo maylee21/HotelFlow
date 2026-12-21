@@ -515,3 +515,25 @@ tbody tr:hover {
 .checkout-warning li {
     margin-bottom: 6px;
 }
+
+.task-overdue td {
+    background-color: #fae9e5;
+}
+
+.overdue-label {
+    display: block;
+    margin-top: 5px;
+    color: #a64e42;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.status-created {
+    background-color: #ece9e3;
+    color: #657786;
+}
+
+.status-in_progress {
+    background-color: #e0edf8;
+    color: #1f5279;
+}

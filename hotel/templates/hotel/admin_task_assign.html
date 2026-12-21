@@ -1,0 +1,45 @@
+{% extends 'hotel/base.html' %}
+
+{% block title %}Назначение задачи — HotelFlow{% endblock %}
+
+{% block content %}
+<section class="dashboard">
+
+    <h1>Назначение задачи №{{ task.pk }}</h1>
+
+    <p>Тип задачи: {{ task.get_kind_display }}</p>
+    <p>Номер: {{ task.room.number }}</p>
+    <p>Описание: {{ task.description }}</p>
+
+    <p>
+        Срок выполнения:
+        {{ task.due_at|date:"d.m.Y H:i" }}
+    </p>
+
+    <p>
+        Текущий исполнитель:
+        {{ task.assignee.email|default:"Не назначен" }}
+    </p>
+
+    <form method="post">
+
+        {% csrf_token %}
+
+        {{ form.as_p }}
+
+        <div class="actions">
+
+            <button type="submit">
+                Назначить сотрудника
+            </button>
+
+            <a class="button-link button-secondary" href="{% url 'admin_task_list' %}">
+                Назад
+            </a>
+
+        </div>
+
+    </form>
+
+</section>
+{% endblock %}

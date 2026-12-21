@@ -23,7 +23,8 @@ from .forms import (
     PrecheckinForm,
     ServiceOrderForm,
     CheckinForm,
-    CheckoutForm
+    CheckoutForm,
+    TaskAssignmentForm
 )
 from .decorators import role_required
 from .services.inventory import change_room_status
@@ -64,6 +65,13 @@ from .services.checkout import (
     can_checkout,
     unfinished_service_tasks,
     complete_checkout
+)
+
+from .services.tasks import (
+    OPEN_TASK_STATUSES,
+    is_task_overdue,
+    assign_task,
+    change_task_status
 )
 
 def register(request):
@@ -1102,3 +1110,131 @@ def admin_booking_checkout(request, booking_id):
         'form': form,
         'pending_tasks': pending_tasks
     })
+
+@role_required(User.Role.ADMIN)
+def admin_task_list(request):
+
+    tasks = Task.objects.select_related(
+        'room',
+        'assignee',
+        'booking',
+        'service'
+    ).order_by('due_at', 'pk')
+
+    for task in tasks:
+
+        task.is_overdue = is_task_overdue(task)
+
+        task.can_assign = (
+            task.status in OPEN_TASK_STATUSES
+        )
+
+    return render(request, 'hotel/admin_task_list.html', {
+        'tasks': tasks
+    })
+
+
+@role_required(User.Role.ADMIN)
+def admin_task_assign(request, task_id):
+
+    task = get_object_or_404(
+        Task,
+        pk=task_id
+    )
+
+    if task.status not in OPEN_TASK_STATUSES:
+
+        messages.error(
+            request,
+            'Назначение этой задачи недоступно.'
+        )
+
+        return redirect('admin_task_list')
+
+    form = TaskAssignmentForm(
+        request.POST or None,
+        initial={
+            'assignee': task.assignee_id
+        }
+    )
+
+    if request.method == 'POST' and form.is_valid():
+
+        try:
+
+            assign_task(
+                task.pk,
+                form.cleaned_data['assignee'].pk,
+                request.user
+            )
+
+        except ValidationError as error:
+
+            form.add_error(None, error)
+
+        else:
+
+            messages.success(
+                request,
+                'Исполнитель задачи успешно назначен.'
+            )
+
+            return redirect('admin_task_list')
+
+    return render(request, 'hotel/admin_task_assign.html', {
+        'task': task,
+        'form': form
+    })
+
+@role_required(User.Role.STAFF)
+def staff_task_list(request):
+
+    tasks = Task.objects.filter(
+        assignee=request.user
+    ).select_related(
+        'room',
+        'service'
+    ).order_by('due_at', 'pk')
+
+    for task in tasks:
+
+        task.is_overdue = is_task_overdue(task)
+
+    return render(request, 'hotel/staff_task_list.html', {
+        'tasks': tasks
+    })
+
+
+@role_required(User.Role.STAFF)
+@require_POST
+def staff_task_status(request, task_id):
+
+    task = get_object_or_404(
+        Task,
+        pk=task_id,
+        assignee=request.user
+    )
+
+    try:
+
+        change_task_status(
+            task.pk,
+            request.user,
+            request.POST.get('status')
+        )
+
+    except ValidationError as error:
+
+        messages.error(
+            request,
+            ' '.join(error.messages)
+        )
+
+    else:
+
+        messages.success(
+            request,
+            'Статус задачи успешно изменён.'
+        )
+
+    return redirect('staff_task_list')

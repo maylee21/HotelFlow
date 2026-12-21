@@ -307,3 +307,13 @@ class CheckoutForm(forms.Form):
         if not has_unfinished:
 
             self.fields.pop('confirm_unfinished')
+
+class TaskAssignmentForm(forms.Form):
+
+    assignee = forms.ModelChoiceField(
+        queryset=User.objects.filter(
+            role=User.Role.STAFF,
+            is_active=True
+        ).order_by('email'),
+        label='Сотрудник'
+    )

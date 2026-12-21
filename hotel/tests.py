@@ -66,6 +66,12 @@ from .services.checkout import (
     complete_checkout
 )
 
+from .services.tasks import (
+    is_task_overdue,
+    assign_task,
+    change_task_status
+)
+
 class UserModelTest(TestCase):
 
     def test_create_guest(self):
@@ -3476,3 +3482,668 @@ class CheckoutTest(TestCase):
         self.assertIsNone(
             response.context['document']
         )
+
+@override_settings(
+    DOCUMENT_ENCRYPTION_KEY=Fernet.generate_key().decode()
+)
+class TaskManagementTest(TestCase):
+
+    @classmethod
+    def setUpTestData(cls):
+
+        cls.today = timezone.localdate()
+
+        cls.admin = User.objects.create_user(
+            email='admin@test.ru',
+            password='TestPassword123!',
+            role=User.Role.ADMIN
+        )
+
+        cls.staff = User.objects.create_user(
+            email='staff@test.ru',
+            password='TestPassword123!',
+            role=User.Role.STAFF
+        )
+
+        cls.other_staff = User.objects.create_user(
+            email='otherstaff@test.ru',
+            password='TestPassword123!',
+            role=User.Role.STAFF
+        )
+
+        cls.user = User.objects.create_user(
+            email='guest@test.ru',
+            password='TestPassword123!',
+            role=User.Role.GUEST
+        )
+
+        cls.guest = Guest.objects.create(
+            user=cls.user,
+            full_name='Тестовый гость',
+            email=cls.user.email,
+            phone='+70000000000'
+        )
+
+        cls.room_type = RoomType.objects.create(
+            name='Стандарт',
+            capacity=2,
+            description='Стандартный номер'
+        )
+
+        cls.cleaning_room = Room.objects.create(
+            room_type=cls.room_type,
+            number='101',
+            status=Room.Status.FREE,
+            active=True
+        )
+
+        cls.service_room = Room.objects.create(
+            room_type=cls.room_type,
+            number='102',
+            status=Room.Status.FREE,
+            active=True
+        )
+
+        Rate.objects.create(
+            room_type=cls.room_type,
+            name='Базовый',
+            night_price=Decimal('3000.00'),
+            valid_from=cls.today,
+            valid_to=cls.today + timedelta(days=30),
+            free_cancel_hours=48,
+            active=True
+        )
+
+        cls.service = Service.objects.create(
+            name='Завтрак',
+            price=Decimal('800.00'),
+            active=True
+        )
+
+        departure = cls.today + timedelta(days=3)
+
+        quote = quote_room(
+            cls.cleaning_room,
+            cls.today,
+            departure
+        )
+
+        booking = create_direct_booking(
+            cls.guest,
+            cls.cleaning_room.pk,
+            cls.today,
+            departure,
+            quote_snapshot(quote),
+            uuid4().hex
+        )
+
+        complete_checkin(
+            booking.pk,
+            cls.cleaning_room.pk,
+            cls.admin,
+            True,
+            {
+                'full_name': 'Тестов Иван Иванович',
+                'email': 'guest@example.com',
+                'phone': '+70000000000',
+                'passport_series': '0000',
+                'passport_number': '000000',
+                'consent': True
+            }
+        )
+
+        cls.completed_booking = complete_checkout(
+            booking.pk,
+            cls.admin
+        )
+
+        cls.cleaning_task = cls.completed_booking.tasks.get(
+            kind=Task.Kind.CLEANING
+        )
+
+        arrival = cls.today + timedelta(days=7)
+        departure = cls.today + timedelta(days=9)
+
+        quote = quote_room(
+            cls.service_room,
+            arrival,
+            departure
+        )
+
+        cls.booking = create_direct_booking(
+            cls.guest,
+            cls.service_room.pk,
+            arrival,
+            departure,
+            quote_snapshot(quote),
+            uuid4().hex
+        )
+
+        cls.service_task = order_service(
+            cls.booking.pk,
+            cls.user,
+            cls.service.pk,
+            2
+        )
+
+    def assign(self, task, staff=None):
+
+        return assign_task(
+            task.pk,
+            (staff or self.staff).pk,
+            self.admin
+        )
+
+    def finish_task(self, task):
+
+        self.assign(task)
+
+        change_task_status(
+            task.pk,
+            self.staff,
+            Task.Status.IN_PROGRESS
+        )
+
+        change_task_status(
+            task.pk,
+            self.staff,
+            Task.Status.COMPLETED
+        )
+
+        task.refresh_from_db()
+
+    def test_admin_assigns_task_view(self):
+
+        self.client.force_login(self.admin)
+
+        response = self.client.post(
+            reverse(
+                'admin_task_assign',
+                args=[self.cleaning_task.pk]
+            ),
+            {
+                'assignee': self.staff.pk
+            }
+        )
+
+        self.assertRedirects(
+            response,
+            reverse('admin_task_list')
+        )
+
+        self.cleaning_task.refresh_from_db()
+
+        self.assertEqual(
+            self.cleaning_task.assignee,
+            self.staff
+        )
+
+        self.assertEqual(
+            self.cleaning_task.status,
+            Task.Status.CREATED
+        )
+
+    def test_assignment_requires_admin_and_active_staff(self):
+
+        with self.assertRaises(ValidationError):
+
+            assign_task(
+                self.cleaning_task.pk,
+                self.staff.pk,
+                self.user
+            )
+
+        with self.assertRaises(ValidationError):
+
+            assign_task(
+                self.cleaning_task.pk,
+                self.user.pk,
+                self.admin
+            )
+
+        self.other_staff.is_active = False
+
+        self.other_staff.save(
+            update_fields=['is_active']
+        )
+
+        with self.assertRaises(ValidationError):
+
+            self.assign(
+                self.cleaning_task,
+                self.other_staff
+            )
+
+        self.cleaning_task.refresh_from_db()
+
+        self.assertIsNone(self.cleaning_task.assignee)
+
+    def test_reassignment_resets_progress(self):
+
+        self.assign(self.cleaning_task)
+
+        change_task_status(
+            self.cleaning_task.pk,
+            self.staff,
+            Task.Status.IN_PROGRESS
+        )
+
+        self.assign(
+            self.cleaning_task,
+            self.other_staff
+        )
+
+        self.cleaning_task.refresh_from_db()
+
+        self.assertEqual(
+            self.cleaning_task.assignee,
+            self.other_staff
+        )
+
+        self.assertEqual(
+            self.cleaning_task.status,
+            Task.Status.CREATED
+        )
+
+        with self.assertRaises(ValidationError):
+
+            change_task_status(
+                self.cleaning_task.pk,
+                self.staff,
+                Task.Status.IN_PROGRESS
+            )
+
+    def test_same_assignee_preserves_progress(self):
+
+        self.assign(self.cleaning_task)
+
+        change_task_status(
+            self.cleaning_task.pk,
+            self.staff,
+            Task.Status.IN_PROGRESS
+        )
+
+        self.assign(self.cleaning_task)
+
+        self.cleaning_task.refresh_from_db()
+
+        self.assertEqual(
+            self.cleaning_task.status,
+            Task.Status.IN_PROGRESS
+        )
+
+    def test_staff_sees_only_own_tasks(self):
+
+        self.client.force_login(self.staff)
+
+        response = self.client.get(
+            reverse('staff_task_list')
+        )
+
+        self.assertEqual(
+            len(response.context['tasks']),
+            0
+        )
+
+        self.assign(self.cleaning_task)
+
+        self.assign(
+            self.service_task,
+            self.other_staff
+        )
+
+        response = self.client.get(
+            reverse('staff_task_list')
+        )
+
+        self.assertEqual(
+            list(response.context['tasks']),
+            [self.cleaning_task]
+        )
+
+    def test_status_route_is_protected(self):
+
+        self.assign(self.cleaning_task)
+
+        url = reverse(
+            'staff_task_status',
+            args=[self.cleaning_task.pk]
+        )
+
+        self.client.force_login(self.staff)
+
+        response = self.client.get(url)
+
+        self.assertEqual(response.status_code, 405)
+
+        self.client.force_login(self.other_staff)
+
+        response = self.client.post(url, {
+            'status': Task.Status.IN_PROGRESS
+        })
+
+        self.assertEqual(response.status_code, 404)
+
+        self.client.force_login(self.user)
+
+        response = self.client.post(url, {
+            'status': Task.Status.IN_PROGRESS
+        })
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_cleaning_workflow_releases_room(self):
+
+        self.assign(self.cleaning_task)
+
+        self.client.force_login(self.staff)
+
+        url = reverse(
+            'staff_task_status',
+            args=[self.cleaning_task.pk]
+        )
+
+        self.client.post(url, {
+            'status': Task.Status.IN_PROGRESS
+        })
+
+        self.cleaning_task.refresh_from_db()
+
+        self.assertEqual(
+            self.cleaning_task.status,
+            Task.Status.IN_PROGRESS
+        )
+
+        response = self.client.post(url, {
+            'status': Task.Status.COMPLETED
+        })
+
+        self.assertRedirects(
+            response,
+            reverse('staff_task_list')
+        )
+
+        self.cleaning_task.refresh_from_db()
+        self.cleaning_room.refresh_from_db()
+
+        self.assertEqual(
+            self.cleaning_task.status,
+            Task.Status.COMPLETED
+        )
+
+        self.assertIsNotNone(
+            self.cleaning_task.completed_at
+        )
+
+        self.assertEqual(
+            self.cleaning_room.status,
+            Room.Status.FREE
+        )
+
+        self.assertTrue(
+            RoomStatusHistory.objects.filter(
+                room=self.cleaning_room,
+                old_status=Room.Status.CLEANING,
+                new_status=Room.Status.FREE,
+                actor=self.staff
+            ).exists()
+        )
+
+        self.assertTrue(
+            available_rooms(
+                self.today,
+                self.today + timedelta(days=1)
+            ).filter(
+                pk=self.cleaning_room.pk
+            ).exists()
+        )
+
+    def test_completed_service_can_be_ordered_again(self):
+
+        self.finish_task(self.service_task)
+
+        self.service_room.refresh_from_db()
+
+        self.assertEqual(
+            self.service_room.status,
+            Room.Status.FREE
+        )
+
+        self.assertEqual(
+            self.service_task.status,
+            Task.Status.COMPLETED
+        )
+
+        self.client.force_login(self.user)
+
+        response = self.client.get(
+            reverse(
+                'booking_services',
+                args=[self.booking.pk]
+            )
+        )
+
+        self.assertEqual(
+            response.context['orders'][0]['task'].status,
+            Task.Status.COMPLETED
+        )
+
+        new_task = order_service(
+            self.booking.pk,
+            self.user,
+            self.service.pk,
+            1
+        )
+
+        self.assertNotEqual(
+            self.service_task.pk,
+            new_task.pk
+        )
+
+    def test_invalid_status_transitions(self):
+
+        self.assign(self.cleaning_task)
+
+        with self.assertRaises(ValidationError):
+
+            change_task_status(
+                self.cleaning_task.pk,
+                self.staff,
+                Task.Status.COMPLETED
+            )
+
+        change_task_status(
+            self.cleaning_task.pk,
+            self.staff,
+            Task.Status.IN_PROGRESS
+        )
+
+        with self.assertRaises(ValidationError):
+
+            change_task_status(
+                self.cleaning_task.pk,
+                self.staff,
+                Task.Status.CREATED
+            )
+
+        change_task_status(
+            self.cleaning_task.pk,
+            self.staff,
+            Task.Status.COMPLETED
+        )
+
+        with self.assertRaises(ValidationError):
+
+            change_task_status(
+                self.cleaning_task.pk,
+                self.staff,
+                Task.Status.IN_PROGRESS
+            )
+
+    def test_closed_tasks_cannot_be_assigned(self):
+
+        self.finish_task(self.service_task)
+
+        with self.assertRaises(ValidationError):
+
+            self.assign(
+                self.service_task,
+                self.other_staff
+            )
+
+        self.cleaning_task.status = Task.Status.CANCELLED
+
+        self.cleaning_task.save(
+            update_fields=['status']
+        )
+
+        with self.assertRaises(ValidationError):
+            self.assign(self.cleaning_task)
+
+    def test_overdue_tasks(self):
+
+        self.assertFalse(
+            is_task_overdue(self.service_task)
+        )
+
+        self.service_task.due_at = (
+            timezone.now() - timedelta(hours=1)
+        )
+
+        self.service_task.save(
+            update_fields=['due_at']
+        )
+
+        self.assertTrue(
+            is_task_overdue(self.service_task)
+        )
+
+        self.assign(self.service_task)
+
+        self.client.force_login(self.admin)
+
+        response = self.client.get(
+            reverse('admin_task_list')
+        )
+
+        self.assertContains(response, 'Просрочена')
+
+        self.client.force_login(self.staff)
+
+        response = self.client.get(
+            reverse('staff_task_list')
+        )
+
+        self.assertContains(response, 'Просрочена')
+
+        self.finish_task(self.service_task)
+
+        self.assertFalse(
+            is_task_overdue(self.service_task)
+        )
+
+    def test_cleaning_waits_for_other_tasks(self):
+
+        another_task = Task.objects.create(
+            room=self.cleaning_room,
+            kind=Task.Kind.CLEANING,
+            status=Task.Status.CREATED,
+            description='Дополнительная уборка',
+            due_at=timezone.now() + timedelta(hours=2)
+        )
+
+        self.finish_task(self.cleaning_task)
+
+        self.cleaning_room.refresh_from_db()
+
+        self.assertEqual(
+            self.cleaning_room.status,
+            Room.Status.CLEANING
+        )
+
+        self.finish_task(another_task)
+
+        self.cleaning_room.refresh_from_db()
+
+        self.assertEqual(
+            self.cleaning_room.status,
+            Room.Status.FREE
+        )
+
+    def test_cleaning_does_not_override_repair(self):
+
+        self.cleaning_room.status = Room.Status.REPAIR
+
+        self.cleaning_room.save(
+            update_fields=['status']
+        )
+
+        self.finish_task(self.cleaning_task)
+
+        self.cleaning_room.refresh_from_db()
+
+        self.assertEqual(
+            self.cleaning_room.status,
+            Room.Status.REPAIR
+        )
+
+    def test_cleaning_releases_room_with_future_booking(self):
+
+        arrival = self.today + timedelta(days=7)
+        departure = self.today + timedelta(days=9)
+
+        quote = quote_room(
+            self.cleaning_room,
+            arrival,
+            departure
+        )
+
+        booking = create_direct_booking(
+            self.guest,
+            self.cleaning_room.pk,
+            arrival,
+            departure,
+            quote_snapshot(quote),
+            uuid4().hex
+        )
+
+        self.finish_task(self.cleaning_task)
+
+        self.cleaning_room.refresh_from_db()
+        booking.refresh_from_db()
+
+        self.assertEqual(
+            self.cleaning_room.status,
+            Room.Status.FREE
+        )
+
+        self.assertEqual(
+            booking.status,
+            Booking.Status.CONFIRMED
+        )
+
+    def test_task_pages_role_restrictions(self):
+
+        self.client.force_login(self.staff)
+
+        response = self.client.get(
+            reverse('admin_task_list')
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+        self.client.force_login(self.user)
+
+        response = self.client.get(
+            reverse('staff_task_list')
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+        self.client.force_login(self.admin)
+
+        response = self.client.get(
+            reverse('staff_task_list')
+        )
+
+        self.assertEqual(response.status_code, 403)
