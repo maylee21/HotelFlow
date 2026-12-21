@@ -1,0 +1,73 @@
+{% extends 'hotel/base.html' %}
+
+{% block title %}Заселение гостя — HotelFlow{% endblock %}
+
+{% block content %}
+<section class="dashboard">
+
+    <h1>Заселение гостя</h1>
+
+    <p>Бронирование №{{ booking.pk }}</p>
+    <p>Гость: {{ booking.guest.full_name }}</p>
+    <p>Забронированный номер: {{ booking.room.number }}</p>
+    <p>Категория: {{ booking.room.room_type.name }}</p>
+    <p>Дата заезда: {{ booking.arrival|date:"d.m.Y" }}</p>
+    <p>Дата выезда: {{ booking.departure|date:"d.m.Y" }}</p>
+
+    {% if has_rooms %}
+
+        <form method="post" autocomplete="off">
+
+            {% csrf_token %}
+
+            <h2>Данные гостя</h2>
+
+            {% if document_error %}
+
+                <p>{{ document_error }}</p>
+
+            {% endif %}
+
+            {% if document_form %}
+
+                <p>Необходимо заполнить данные документа гостя.</p>
+
+                {{ document_form.as_p }}
+
+            {% else %}
+
+                <p>Онлайн-регистрация пройдена.</p>
+                <p>ФИО: {{ booking.guest.full_name }}</p>
+                <p>Серия паспорта: {{ document.series }}</p>
+                <p>Номер паспорта: {{ document.number }}</p>
+                <p>Email: {{ booking.guest.email }}</p>
+                <p>Телефон: {{ booking.guest.phone }}</p>
+
+            {% endif %}
+
+            <h2>Выбор номера</h2>
+
+            {{ form.as_p }}
+
+            <button type="submit">
+                Подтвердить заселение
+            </button>
+
+        </form>
+
+    {% else %}
+
+        <p>Нет свободных номеров выбранной категории для заселения.</p>
+
+    {% endif %}
+
+    <div class="actions">
+
+        <a class="button-link button-secondary" href="{% url 'admin_booking_detail' booking.pk %}">
+            Назад к бронированию
+        </a>
+
+    </div>
+
+</section>
+{% endblock %}

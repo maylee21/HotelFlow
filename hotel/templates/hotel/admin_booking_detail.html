@@ -38,29 +38,57 @@
             {{ booking.precheckin_at|date:"d.m.Y H:i" }}
         </p>
 
-        {% if document %}
-
-            <p>Серия паспорта: {{ document.series }}</p>
-            <p>Номер паспорта: {{ document.number }}</p>
-
-            <p>
-                Согласие получено:
-                {{ booking.guest.consent_at|date:"d.m.Y H:i" }}
-            </p>
-
-        {% elif document_error %}
-
-            <p>{{ document_error }}</p>
-
-        {% else %}
-
-            <p>Паспортные данные недоступны для просмотра.</p>
-
-        {% endif %}
-
     {% else %}
 
         <p>Онлайн-регистрация не пройдена.</p>
+
+    {% endif %}
+
+    {% if document %}
+
+        <p>Серия паспорта: {{ document.series }}</p>
+        <p>Номер паспорта: {{ document.number }}</p>
+
+        <p>
+            Согласие получено:
+            {{ booking.guest.consent_at|date:"d.m.Y H:i" }}
+        </p>
+
+    {% elif document_error %}
+
+        <p>{{ document_error }}</p>
+
+    {% endif %}
+
+    <h2>Заселение</h2>
+
+    {% if booking.checkin_at %}
+
+        <p>
+            Дата и время заселения:
+            {{ booking.checkin_at|date:"d.m.Y H:i" }}
+        </p>
+
+        <p>
+            Ответственный администратор:
+            {{ booking.checked_in_by.email }}
+        </p>
+
+    {% endif %}
+
+    {% if can_checkin %}
+
+        <div class="actions">
+
+            <a class="button-link" href="{% url 'booking_checkin' booking.pk %}">
+                Заселить гостя
+            </a>
+
+        </div>
+
+    {% elif booking.status == 'confirmed' %}
+
+        <p>Заселение недоступно на текущую дату.</p>
 
     {% endif %}
 

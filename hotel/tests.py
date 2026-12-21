@@ -51,6 +51,15 @@ from .services.guest_services import (
     order_service
 )
 
+from .services.checkin import (
+    can_checkin,
+    checkin_rooms,
+    requires_guest_document,
+    complete_checkin
+)
+
+from .services.inventory import change_room_status
+
 class UserModelTest(TestCase):
 
     def test_create_guest(self):
@@ -2409,4 +2418,547 @@ class PrecheckinAndServicesTest(TestCase):
         self.assertEqual(
             task.status,
             Task.Status.CREATED
+        )
+
+@override_settings(
+    DOCUMENT_ENCRYPTION_KEY=Fernet.generate_key().decode()
+)
+class CheckinTest(TestCase):
+
+    @classmethod
+    def setUpTestData(cls):
+
+        cls.today = timezone.localdate()
+
+        cls.user = User.objects.create_user(
+            email='guest@test.ru',
+            password='TestPassword123!',
+            role=User.Role.GUEST
+        )
+
+        cls.admin = User.objects.create_user(
+            email='admin@test.ru',
+            password='TestPassword123!',
+            role=User.Role.ADMIN
+        )
+
+        cls.manager = User.objects.create_user(
+            email='manager@test.ru',
+            password='TestPassword123!',
+            role=User.Role.MANAGER
+        )
+
+        cls.guest = Guest.objects.create(
+            user=cls.user,
+            full_name='Тестовый гость',
+            email=cls.user.email,
+            phone='+70000000000'
+        )
+
+        cls.room_type = RoomType.objects.create(
+            name='Стандарт',
+            capacity=2,
+            description='Стандартный номер'
+        )
+
+        cls.other_room_type = RoomType.objects.create(
+            name='Люкс',
+            capacity=2,
+            description='Номер повышенной комфортности'
+        )
+
+        cls.room = Room.objects.create(
+            room_type=cls.room_type,
+            number='101',
+            status=Room.Status.FREE,
+            active=True
+        )
+
+        cls.alternative_room = Room.objects.create(
+            room_type=cls.room_type,
+            number='102',
+            status=Room.Status.FREE,
+            active=True
+        )
+
+        cls.other_room = Room.objects.create(
+            room_type=cls.other_room_type,
+            number='201',
+            status=Room.Status.FREE,
+            active=True
+        )
+
+        Rate.objects.create(
+            room_type=cls.room_type,
+            name='Базовый',
+            night_price=Decimal('3000.00'),
+            valid_from=cls.today,
+            valid_to=cls.today + timedelta(days=30),
+            free_cancel_hours=48,
+            active=True
+        )
+
+        cls.service = Service.objects.create(
+            name='Завтрак',
+            price=Decimal('800.00'),
+            active=True
+        )
+
+        cls.arrival = cls.today
+        cls.departure = cls.today + timedelta(days=3)
+
+        quote = quote_room(
+            cls.room,
+            cls.arrival,
+            cls.departure
+        )
+
+        cls.booking = create_direct_booking(
+            cls.guest,
+            cls.room.pk,
+            cls.arrival,
+            cls.departure,
+            quote_snapshot(quote),
+            uuid4().hex
+        )
+
+        cls.document_data = {
+            'full_name': 'Тестов Иван Иванович',
+            'email': 'guest@example.com',
+            'phone': '+70000000000',
+            'passport_series': '0000',
+            'passport_number': '000000',
+            'consent': True
+        }
+
+    def checkin(self, room=None):
+
+        return complete_checkin(
+            self.booking.pk,
+            (room or self.room).pk,
+            self.admin,
+            True,
+            self.document_data
+        )
+
+    def test_manual_checkin_view(self):
+
+        self.client.force_login(self.admin)
+
+        data = self.document_data.copy()
+
+        data.update({
+            'room': self.room.pk,
+            'document_verified': True
+        })
+
+        response = self.client.post(
+            reverse(
+                'booking_checkin',
+                args=[self.booking.pk]
+            ),
+            data
+        )
+
+        self.assertRedirects(
+            response,
+            reverse(
+                'admin_booking_detail',
+                args=[self.booking.pk]
+            )
+        )
+
+        self.booking.refresh_from_db()
+        self.room.refresh_from_db()
+        self.guest.refresh_from_db()
+
+        self.assertEqual(
+            self.booking.status,
+            Booking.Status.CHECKED_IN
+        )
+
+        self.assertEqual(
+            self.room.status,
+            Room.Status.OCCUPIED
+        )
+
+        self.assertEqual(
+            self.booking.checked_in_by,
+            self.admin
+        )
+
+        self.assertIsNotNone(self.booking.checkin_at)
+        self.assertIsNone(self.booking.precheckin_at)
+
+        self.assertEqual(
+            decrypt_document(self.guest.document_data),
+            {
+                'series': '0000',
+                'number': '000000'
+            }
+        )
+
+        self.assertTrue(
+            RoomStatusHistory.objects.filter(
+                room=self.room,
+                old_status=Room.Status.FREE,
+                new_status=Room.Status.OCCUPIED,
+                actor=self.admin
+            ).exists()
+        )
+
+    def test_checkin_after_precheckin(self):
+
+        arrival = self.today + timedelta(days=7)
+        departure = self.today + timedelta(days=10)
+
+        quote = quote_room(
+            self.room,
+            arrival,
+            departure
+        )
+
+        booking = create_direct_booking(
+            self.guest,
+            self.room.pk,
+            arrival,
+            departure,
+            quote_snapshot(quote),
+            uuid4().hex
+        )
+
+        complete_precheckin(
+            booking.pk,
+            self.user,
+            self.document_data
+        )
+
+        booking.refresh_from_db()
+
+        self.assertFalse(
+            requires_guest_document(booking)
+        )
+
+        with patch(
+            'hotel.services.checkin.timezone.localdate',
+            return_value=arrival
+        ), patch(
+            'hotel.services.checkin.timezone.now',
+            return_value=scheduled_checkin(arrival)
+        ):
+
+            complete_checkin(
+                booking.pk,
+                self.room.pk,
+                self.admin,
+                True
+            )
+
+        booking.refresh_from_db()
+
+        self.assertEqual(
+            booking.status,
+            Booking.Status.CHECKED_IN
+        )
+
+        self.assertIsNotNone(booking.precheckin_at)
+
+    def test_checkin_requires_document(self):
+
+        self.assertTrue(
+            requires_guest_document(self.booking)
+        )
+
+        with self.assertRaises(ValidationError):
+
+            complete_checkin(
+                self.booking.pk,
+                self.room.pk,
+                self.admin,
+                True
+            )
+
+    def test_checkin_requires_document_verification(self):
+
+        with self.assertRaises(ValidationError):
+
+            complete_checkin(
+                self.booking.pk,
+                self.room.pk,
+                self.admin,
+                False,
+                self.document_data
+            )
+
+    def test_checkin_date_window(self):
+
+        cases = [
+            (self.arrival - timedelta(days=1), False),
+            (self.arrival, True),
+            (self.arrival + timedelta(days=1), True),
+            (self.departure, False),
+            (self.departure + timedelta(days=1), False)
+        ]
+
+        for current_date, expected in cases:
+
+            with self.subTest(current_date=current_date):
+
+                with patch(
+                    'hotel.services.checkin.timezone.localdate',
+                    return_value=current_date
+                ):
+
+                    self.assertEqual(
+                        can_checkin(self.booking),
+                        expected
+                    )
+
+                    if not expected:
+
+                        with self.assertRaises(ValidationError):
+                            self.checkin()
+
+    def test_checkin_forbidden_for_inactive_booking(self):
+
+        for status in [
+            Booking.Status.CANCELLED,
+            Booking.Status.COMPLETED,
+            Booking.Status.CHECKED_IN
+        ]:
+
+            with self.subTest(status=status):
+
+                self.booking.status = status
+                self.booking.save(update_fields=['status'])
+
+                self.assertFalse(
+                    can_checkin(self.booking)
+                )
+
+                with self.assertRaises(ValidationError):
+                    self.checkin()
+
+    def test_alternative_room_and_service_task_transfer(self):
+
+        task = order_service(
+            self.booking.pk,
+            self.user,
+            self.service.pk,
+            1
+        )
+
+        original_total = self.booking.total_amount
+
+        self.checkin(self.alternative_room)
+
+        self.booking.refresh_from_db()
+        self.room.refresh_from_db()
+        self.alternative_room.refresh_from_db()
+        task.refresh_from_db()
+
+        self.assertEqual(
+            self.booking.room,
+            self.alternative_room
+        )
+
+        self.assertEqual(
+            self.alternative_room.status,
+            Room.Status.OCCUPIED
+        )
+
+        self.assertEqual(
+            self.room.status,
+            Room.Status.FREE
+        )
+
+        self.assertEqual(
+            task.room,
+            self.alternative_room
+        )
+
+        self.assertEqual(
+            self.booking.total_amount,
+            original_total
+        )
+
+        self.assertEqual(
+            self.booking.payments.count(),
+            1
+        )
+
+    def test_checkin_rejects_unavailable_rooms(self):
+
+        with self.assertRaises(ValidationError):
+            self.checkin(self.other_room)
+
+        for status in [
+            Room.Status.CLEANING,
+            Room.Status.REPAIR,
+            Room.Status.OCCUPIED
+        ]:
+
+            with self.subTest(status=status):
+
+                self.alternative_room.status = status
+
+                self.alternative_room.save(
+                    update_fields=['status']
+                )
+
+                with self.assertRaises(ValidationError):
+                    self.checkin(self.alternative_room)
+
+        self.alternative_room.status = Room.Status.FREE
+        self.alternative_room.active = False
+
+        self.alternative_room.save(
+            update_fields=['status', 'active']
+        )
+
+        with self.assertRaises(ValidationError):
+            self.checkin(self.alternative_room)
+
+    def test_alternative_room_rejects_overlapping_booking(self):
+
+        quote = quote_room(
+            self.alternative_room,
+            self.arrival,
+            self.departure
+        )
+
+        create_direct_booking(
+            self.guest,
+            self.alternative_room.pk,
+            self.arrival,
+            self.departure,
+            quote_snapshot(quote),
+            uuid4().hex
+        )
+
+        self.assertFalse(
+            checkin_rooms(self.booking).filter(
+                pk=self.alternative_room.pk
+            ).exists()
+        )
+
+        with self.assertRaises(ValidationError):
+            self.checkin(self.alternative_room)
+
+    def test_repeated_checkin(self):
+
+        self.checkin()
+
+        with self.assertRaises(ValidationError):
+            self.checkin()
+
+        self.assertEqual(
+            RoomStatusHistory.objects.filter(
+                room=self.room,
+                new_status=Room.Status.OCCUPIED
+            ).count(),
+            1
+        )
+
+    def test_occupied_room_cannot_be_freed_manually(self):
+
+        self.checkin()
+
+        with self.assertRaises(ValidationError):
+
+            change_room_status(
+                self.room.pk,
+                Room.Status.FREE,
+                self.admin
+            )
+
+    def test_guest_operations_after_checkin(self):
+
+        self.checkin()
+
+        self.booking.refresh_from_db()
+
+        self.assertFalse(
+            can_cancel_booking(self.booking)
+        )
+
+        self.assertFalse(
+            can_precheckin(self.booking)
+        )
+
+        self.assertTrue(
+            can_order_services(self.booking)
+        )
+
+        task = order_service(
+            self.booking.pk,
+            self.user,
+            self.service.pk,
+            1
+        )
+
+        self.assertEqual(
+            task.status,
+            Task.Status.CREATED
+        )
+
+    def test_checkin_forbidden_for_guest_and_manager(self):
+
+        for user in [self.user, self.manager]:
+
+            self.client.force_login(user)
+
+            response = self.client.get(
+                reverse(
+                    'booking_checkin',
+                    args=[self.booking.pk]
+                )
+            )
+
+            self.assertEqual(response.status_code, 403)
+
+            with self.assertRaises(ValidationError):
+
+                complete_checkin(
+                    self.booking.pk,
+                    self.room.pk,
+                    user,
+                    True,
+                    self.document_data
+                )
+
+    def test_checkin_form_requires_consent_and_verification(self):
+
+        self.client.force_login(self.admin)
+
+        data = self.document_data.copy()
+        data.pop('consent')
+
+        data['room'] = self.room.pk
+
+        response = self.client.post(
+            reverse(
+                'booking_checkin',
+                args=[self.booking.pk]
+            ),
+            data
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        self.assertIn(
+            'document_verified',
+            response.context['form'].errors
+        )
+
+        self.assertIn(
+            'consent',
+            response.context['document_form'].errors
+        )
+
+        self.booking.refresh_from_db()
+
+        self.assertEqual(
+            self.booking.status,
+            Booking.Status.CONFIRMED
         )

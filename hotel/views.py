@@ -21,7 +21,8 @@ from .forms import (
     RateForm,
     RoomSearchForm,
     PrecheckinForm,
-    ServiceOrderForm
+    ServiceOrderForm,
+    CheckinForm
 )
 from .decorators import role_required
 from .services.inventory import change_room_status
@@ -51,6 +52,12 @@ from .services.guest_services import (
 )
 
 from .services.encryption import decrypt_document
+
+from .services.checkin import (
+    can_checkin,
+    requires_guest_document,
+    complete_checkin
+)
 
 def register(request):
 
@@ -869,7 +876,7 @@ def admin_booking_detail(request, booking_id):
     document_error = None
 
     if (
-        booking.precheckin_at
+        (booking.precheckin_at or booking.checkin_at)
         and booking.guest.document_data
         and booking.status in [
             Booking.Status.CONFIRMED,
@@ -895,5 +902,117 @@ def admin_booking_detail(request, booking_id):
         'booking': booking,
         'document': document,
         'document_error': document_error,
-        'tasks': tasks
+        'tasks': tasks,
+        'can_checkin': can_checkin(booking)
+    })
+
+@role_required(User.Role.ADMIN)
+@never_cache
+def booking_checkin(request, booking_id):
+
+    booking = get_object_or_404(
+        Booking,
+        pk=booking_id
+    )
+
+    if not can_checkin(booking):
+
+        messages.error(
+            request,
+            'Заселение недоступно.'
+        )
+
+        return redirect(
+            'admin_booking_detail',
+            booking_id=booking.pk
+        )
+
+    data = request.POST if request.method == 'POST' else None
+
+    form = CheckinForm(
+        data,
+        booking=booking
+    )
+
+    document_form = None
+    document = None
+    document_error = None
+
+    if requires_guest_document(booking):
+
+        document_form = PrecheckinForm(
+            data,
+            instance=booking.guest
+        )
+
+    else:
+
+        try:
+
+            document = decrypt_document(
+                booking.guest.document_data
+            )
+
+        except ValidationError as error:
+
+            document_error = ' '.join(error.messages)
+
+            document_form = PrecheckinForm(
+                data,
+                instance=booking.guest
+            )
+
+    if request.method == 'POST':
+
+        form_valid = form.is_valid()
+
+        document_valid = (
+            document_form is None
+            or document_form.is_valid()
+        )
+
+        if form_valid and document_valid:
+
+            try:
+
+                complete_checkin(
+                    booking.pk,
+                    form.cleaned_data['room'].pk,
+                    request.user,
+                    form.cleaned_data['document_verified'],
+                    document_form.cleaned_data
+                    if document_form is not None
+                    else None
+                )
+
+            except ValidationError as error:
+
+                form.add_error(None, error)
+
+            except IntegrityError:
+
+                form.add_error(
+                    None,
+                    'Не удалось выполнить заселение.'
+                )
+
+            else:
+
+                messages.success(
+                    request,
+                    'Гость успешно заселён.'
+                )
+
+                return redirect(
+                    'admin_booking_detail',
+                    booking_id=booking.pk
+                )
+
+    return render(request, 'hotel/booking_checkin.html', {
+        'booking': booking,
+        'form': form,
+        'document_form': document_form,
+        'document': document,
+        'document_error': document_error,
+        'has_rooms': form.fields['room'].queryset.exists()
     })

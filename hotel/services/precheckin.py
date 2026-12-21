@@ -14,6 +14,37 @@ def can_precheckin(booking):
     )
 
 
+def save_guest_document(guest, data):
+
+    if not data.get('consent'):
+        raise ValidationError(
+            'Необходимо согласие на обработку персональных данных.'
+        )
+
+    now = timezone.now()
+
+    guest.full_name = data['full_name']
+    guest.email = data['email']
+    guest.phone = data['phone']
+
+    guest.document_data = encrypt_document({
+        'series': data['passport_series'],
+        'number': data['passport_number']
+    })
+
+    guest.consent_at = now
+
+    guest.save(update_fields=[
+        'full_name',
+        'email',
+        'phone',
+        'document_data',
+        'consent_at'
+    ])
+
+    return now
+
+
 @transaction.atomic
 def complete_precheckin(booking_id, actor, data):
 
@@ -44,37 +75,14 @@ def complete_precheckin(booking_id, actor, data):
             'Онлайн-регистрация недоступна.'
         )
 
-    if not data.get('consent'):
-        raise ValidationError(
-            'Необходимо согласие на обработку персональных данных.'
-        )
-
     guest = Guest.objects.select_for_update().get(
         pk=booking.guest_id
     )
 
-    now = timezone.now()
-
-    guest.full_name = data['full_name']
-    guest.email = data['email']
-    guest.phone = data['phone']
-
-    guest.document_data = encrypt_document({
-        'series': data['passport_series'],
-        'number': data['passport_number']
-    })
-
-    guest.consent_at = now
-
-    guest.save(update_fields=[
-        'full_name',
-        'email',
-        'phone',
-        'document_data',
-        'consent_at'
-    ])
-
-    booking.precheckin_at = now
+    booking.precheckin_at = save_guest_document(
+        guest,
+        data
+    )
 
     booking.save(update_fields=[
         'precheckin_at'

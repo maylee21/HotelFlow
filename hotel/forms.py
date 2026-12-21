@@ -7,6 +7,7 @@ from .services.pricing import validate_rate_period
 from .models import User, RoomType, Room, Rate, Guest, Service
 from .services.reservations import validate_booking_dates
 
+from .services.checkin import checkin_rooms
 
 class RegistrationForm(UserCreationForm):
 
@@ -250,3 +251,34 @@ class ServiceOrderForm(forms.Form):
         max_value=10,
         initial=1
     )
+
+class CheckinRoomChoiceField(forms.ModelChoiceField):
+
+    def label_from_instance(self, obj):
+
+        return f'Номер {obj.number} — {obj.room_type.name}'
+
+
+class CheckinForm(forms.Form):
+
+    room = CheckinRoomChoiceField(
+        queryset=Room.objects.none(),
+        label='Номер для заселения'
+    )
+
+    document_verified = forms.BooleanField(
+        label='Документ гостя проверен',
+        required=True
+    )
+
+    def __init__(self, *args, booking, **kwargs):
+
+        super().__init__(*args, **kwargs)
+
+        rooms = checkin_rooms(booking)
+
+        self.fields['room'].queryset = rooms
+
+        if rooms.filter(pk=booking.room_id).exists():
+
+            self.initial['room'] = booking.room_id
