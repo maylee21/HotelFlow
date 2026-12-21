@@ -1,0 +1,36 @@
+{% extends 'hotel/base.html' %}
+
+{% block title %}Создание OTA-бронирования — HotelFlow{% endblock %}
+
+{% block content %}
+<section class="dashboard">
+
+    <h1>Создание OTA-бронирования</h1>
+
+    <p>
+        Введите данные бронирования,
+        полученного от внешней площадки.
+    </p>
+
+    <form method="post">
+
+        {% csrf_token %}
+
+        {{ form.as_p }}
+
+        <div class="actions">
+
+            <button type="submit">
+                Создать бронирование
+            </button>
+
+            <a class="button-link button-secondary" href="{% url 'admin_booking_list' %}">
+                Назад
+            </a>
+
+        </div>
+
+    </form>
+
+</section>
+{% endblock %}

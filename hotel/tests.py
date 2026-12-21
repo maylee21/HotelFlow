@@ -72,6 +72,12 @@ from .services.tasks import (
     change_task_status
 )
 
+from .services.ota import (
+    create_ota_booking,
+    can_cancel_ota,
+    cancel_ota_booking
+)
+
 class UserModelTest(TestCase):
 
     def test_create_guest(self):
@@ -4147,3 +4153,684 @@ class TaskManagementTest(TestCase):
         )
 
         self.assertEqual(response.status_code, 403)
+
+@override_settings(
+    DOCUMENT_ENCRYPTION_KEY=Fernet.generate_key().decode()
+)
+class OTABookingTest(TestCase):
+
+    @classmethod
+    def setUpTestData(cls):
+
+        cls.today = timezone.localdate()
+
+        cls.admin = User.objects.create_user(
+            email='admin@test.ru',
+            password='TestPassword123!',
+            role=User.Role.ADMIN
+        )
+
+        cls.user = User.objects.create_user(
+            email='guest@test.ru',
+            password='TestPassword123!',
+            role=User.Role.GUEST
+        )
+
+        cls.guest = Guest.objects.create(
+            user=cls.user,
+            full_name='Тестовый гость',
+            email=cls.user.email,
+            phone='+70000000000'
+        )
+
+        cls.room_type = RoomType.objects.create(
+            name='Стандарт',
+            capacity=2,
+            description='Стандартный номер'
+        )
+
+        cls.room = Room.objects.create(
+            room_type=cls.room_type,
+            number='101',
+            status=Room.Status.FREE,
+            active=True
+        )
+
+        cls.other_room = Room.objects.create(
+            room_type=cls.room_type,
+            number='102',
+            status=Room.Status.FREE,
+            active=True
+        )
+
+        Rate.objects.create(
+            room_type=cls.room_type,
+            name='Базовый',
+            night_price=Decimal('3000.00'),
+            valid_from=cls.today,
+            valid_to=cls.today + timedelta(days=10),
+            free_cancel_hours=48,
+            active=True
+        )
+
+        Rate.objects.create(
+            room_type=cls.room_type,
+            name='Повышенный',
+            night_price=Decimal('3500.00'),
+            valid_from=cls.today + timedelta(days=10),
+            valid_to=cls.today + timedelta(days=30),
+            free_cancel_hours=72,
+            active=True
+        )
+
+        cls.arrival = cls.today + timedelta(days=7)
+        cls.departure = cls.today + timedelta(days=9)
+
+    def create_ota(
+        self,
+        external_ref='OTA-TEST-001',
+        room=None,
+        arrival=None,
+        departure=None,
+        actor=None
+    ):
+
+        return create_ota_booking(
+            actor or self.admin,
+            (room or self.room).pk,
+            arrival or self.arrival,
+            departure or self.departure,
+            external_ref,
+            'Тестовый OTA-гость',
+            'ota@example.com',
+            '+70000000000'
+        )
+
+    def create_direct(self):
+
+        quote = quote_room(
+            self.room,
+            self.arrival,
+            self.departure
+        )
+
+        return create_direct_booking(
+            self.guest,
+            self.room.pk,
+            self.arrival,
+            self.departure,
+            quote_snapshot(quote),
+            uuid4().hex
+        )
+
+    def test_ota_create_view(self):
+
+        self.client.force_login(self.admin)
+
+        users_count = User.objects.count()
+
+        response = self.client.post(
+            reverse('admin_ota_create'),
+            {
+                'external_ref': 'OTA-TEST-001',
+                'full_name': 'Тестовый OTA-гость',
+                'email': 'ota@example.com',
+                'phone': '+70000000000',
+                'room': self.room.pk,
+                'arrival': self.arrival.isoformat(),
+                'departure': self.departure.isoformat()
+            }
+        )
+
+        booking = Booking.objects.get(
+            source=Booking.Source.OTA,
+            external_ref='OTA-TEST-001'
+        )
+
+        self.assertRedirects(
+            response,
+            reverse(
+                'admin_booking_detail',
+                args=[booking.pk]
+            )
+        )
+
+        self.assertEqual(
+            booking.status,
+            Booking.Status.CONFIRMED
+        )
+
+        self.assertEqual(
+            booking.total_amount,
+            Decimal('6000.00')
+        )
+
+        self.assertIsNone(booking.guest.user_id)
+
+        self.assertEqual(
+            User.objects.count(),
+            users_count
+        )
+
+        self.assertEqual(
+            booking.rate_segments.count(),
+            1
+        )
+
+        self.assertFalse(booking.payments.exists())
+
+    def test_ota_form_rejects_invalid_data(self):
+
+        self.client.force_login(self.admin)
+
+        response = self.client.post(
+            reverse('admin_ota_create'),
+            {
+                'external_ref': '',
+                'full_name': 'Тестовый OTA-гость',
+                'email': 'ota@example.com',
+                'phone': 'abc',
+                'room': self.room.pk,
+                'arrival': (
+                    self.today - timedelta(days=1)
+                ).isoformat(),
+                'departure': self.departure.isoformat()
+            }
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        self.assertIn(
+            'external_ref',
+            response.context['form'].errors
+        )
+
+        self.assertIn(
+            'phone',
+            response.context['form'].errors
+        )
+
+        self.assertFalse(
+            Booking.objects.filter(
+                source=Booking.Source.OTA
+            ).exists()
+        )
+
+    def test_duplicate_external_ref(self):
+
+        self.create_ota()
+
+        guests_count = Guest.objects.count()
+
+        with self.assertRaises(ValidationError):
+
+            self.create_ota(
+                room=self.other_room
+            )
+
+        self.assertEqual(
+            Guest.objects.count(),
+            guests_count
+        )
+
+        self.assertEqual(
+            Booking.objects.filter(
+                source=Booking.Source.OTA
+            ).count(),
+            1
+        )
+
+    def test_blank_external_ref(self):
+
+        with self.assertRaises(ValidationError):
+
+            self.create_ota(
+                external_ref='   '
+            )
+
+    def test_ota_overlap_ota(self):
+
+        self.create_ota()
+
+        with self.assertRaises(ValidationError):
+
+            self.create_ota(
+                external_ref='OTA-TEST-002',
+                arrival=self.arrival + timedelta(days=1),
+                departure=self.departure + timedelta(days=1)
+            )
+
+    def test_direct_booking_blocks_ota(self):
+
+        self.create_direct()
+
+        with self.assertRaises(ValidationError):
+            self.create_ota()
+
+    def test_ota_blocks_direct_booking_and_search(self):
+
+        quote = quote_room(
+            self.room,
+            self.arrival,
+            self.departure
+        )
+
+        self.create_ota()
+
+        results = search_rooms(
+            self.arrival,
+            self.departure
+        )
+
+        self.assertNotIn(
+            self.room.pk,
+            [result['room'].pk for result in results]
+        )
+
+        with self.assertRaises(ValidationError):
+
+            create_direct_booking(
+                self.guest,
+                self.room.pk,
+                self.arrival,
+                self.departure,
+                quote_snapshot(quote),
+                uuid4().hex
+            )
+
+    def test_adjacent_ota_bookings(self):
+
+        self.create_ota()
+
+        booking = self.create_ota(
+            external_ref='OTA-TEST-002',
+            arrival=self.departure,
+            departure=self.departure + timedelta(days=1)
+        )
+
+        self.assertEqual(
+            booking.arrival,
+            self.departure
+        )
+
+    def test_ota_uses_multiple_tariffs(self):
+
+        booking = self.create_ota(
+            arrival=self.today + timedelta(days=9),
+            departure=self.today + timedelta(days=11)
+        )
+
+        self.assertEqual(
+            booking.total_amount,
+            Decimal('6500.00')
+        )
+
+        self.assertEqual(
+            booking.rate_segments.count(),
+            2
+        )
+
+        self.assertEqual(
+            booking.cancel_hours,
+            72
+        )
+
+    def test_ota_cancel_releases_room(self):
+
+        booking = self.create_ota()
+
+        cancel_ota_booking(
+            booking.pk,
+            self.admin
+        )
+
+        booking.refresh_from_db()
+
+        self.assertEqual(
+            booking.status,
+            Booking.Status.CANCELLED
+        )
+
+        self.assertTrue(
+            available_rooms(
+                self.arrival,
+                self.departure
+            ).filter(pk=self.room.pk).exists()
+        )
+
+        self.assertFalse(booking.payments.exists())
+
+        with self.assertRaises(ValidationError):
+
+            cancel_ota_booking(
+                booking.pk,
+                self.admin
+            )
+
+    def test_ota_cancellation_ignores_free_cancel_deadline(self):
+
+        booking = self.create_ota(
+            arrival=self.today + timedelta(days=1),
+            departure=self.today + timedelta(days=2)
+        )
+
+        self.assertFalse(
+            can_cancel_booking(booking)
+        )
+
+        self.assertTrue(
+            can_cancel_ota(booking)
+        )
+
+        cancel_ota_booking(
+            booking.pk,
+            self.admin
+        )
+
+        booking.refresh_from_db()
+
+        self.assertEqual(
+            booking.status,
+            Booking.Status.CANCELLED
+        )
+
+    def test_ota_cancel_view_confirmation(self):
+
+        booking = self.create_ota()
+
+        self.client.force_login(self.admin)
+
+        url = reverse(
+            'admin_ota_cancel',
+            args=[booking.pk]
+        )
+
+        response = self.client.get(url)
+
+        self.assertEqual(response.status_code, 200)
+
+        booking.refresh_from_db()
+
+        self.assertEqual(
+            booking.status,
+            Booking.Status.CONFIRMED
+        )
+
+        response = self.client.post(url)
+
+        self.assertRedirects(
+            response,
+            reverse(
+                'admin_booking_detail',
+                args=[booking.pk]
+            )
+        )
+
+        booking.refresh_from_db()
+
+        self.assertEqual(
+            booking.status,
+            Booking.Status.CANCELLED
+        )
+
+    def test_ota_cancel_rejects_direct_booking(self):
+
+        booking = self.create_direct()
+
+        self.assertFalse(
+            can_cancel_ota(booking)
+        )
+
+        with self.assertRaises(ValidationError):
+
+            cancel_ota_booking(
+                booking.pk,
+                self.admin
+            )
+
+        booking.refresh_from_db()
+
+        self.assertEqual(
+            booking.status,
+            Booking.Status.CONFIRMED
+        )
+
+    def test_ota_guest_can_checkin_and_checkout(self):
+
+        booking = self.create_ota(
+            arrival=self.today,
+            departure=self.today + timedelta(days=3)
+        )
+
+        complete_checkin(
+            booking.pk,
+            self.room.pk,
+            self.admin,
+            True,
+            {
+                'full_name': 'Тестовый OTA-гость',
+                'email': 'ota@example.com',
+                'phone': '+70000000000',
+                'passport_series': '0000',
+                'passport_number': '000000',
+                'consent': True
+            }
+        )
+
+        booking.refresh_from_db()
+
+        self.assertEqual(
+            booking.status,
+            Booking.Status.CHECKED_IN
+        )
+
+        self.assertFalse(
+            can_cancel_ota(booking)
+        )
+
+        complete_checkout(
+            booking.pk,
+            self.admin
+        )
+
+        booking.refresh_from_db()
+        self.room.refresh_from_db()
+
+        self.assertEqual(
+            booking.status,
+            Booking.Status.COMPLETED
+        )
+
+        self.assertEqual(
+            self.room.status,
+            Room.Status.CLEANING
+        )
+
+        self.assertTrue(
+            booking.tasks.filter(
+                kind=Task.Kind.CLEANING
+            ).exists()
+        )
+
+        self.assertFalse(
+            booking.payments.exists()
+        )
+
+    def test_ota_role_restrictions(self):
+
+        booking = self.create_ota()
+
+        self.client.force_login(self.user)
+
+        response = self.client.get(
+            reverse('admin_ota_create')
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+        response = self.client.get(
+            reverse(
+                'admin_ota_cancel',
+                args=[booking.pk]
+            )
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+        with self.assertRaises(ValidationError):
+
+            self.create_ota(
+                external_ref='OTA-TEST-002',
+                actor=self.user
+            )
+
+        with self.assertRaises(ValidationError):
+
+            cancel_ota_booking(
+                booking.pk,
+                self.user
+            )
+
+class ConcurrentOTABookingTest(TransactionTestCase):
+
+    def setUp(self):
+
+        self.today = timezone.localdate()
+
+        self.admin = User.objects.create_user(
+            email='admin@test.ru',
+            password='TestPassword123!',
+            role=User.Role.ADMIN
+        )
+
+        self.user = User.objects.create_user(
+            email='guest@test.ru',
+            password='TestPassword123!',
+            role=User.Role.GUEST
+        )
+
+        self.guest = Guest.objects.create(
+            user=self.user,
+            full_name='Тестовый гость',
+            email=self.user.email,
+            phone='+70000000000'
+        )
+
+        self.room_type = RoomType.objects.create(
+            name='Стандарт',
+            capacity=2,
+            description='Стандартный номер'
+        )
+
+        self.room = Room.objects.create(
+            room_type=self.room_type,
+            number='101',
+            status=Room.Status.FREE,
+            active=True
+        )
+
+        Rate.objects.create(
+            room_type=self.room_type,
+            name='Базовый',
+            night_price=Decimal('3000.00'),
+            valid_from=self.today,
+            valid_to=self.today + timedelta(days=30),
+            free_cancel_hours=48,
+            active=True
+        )
+
+        self.arrival = self.today + timedelta(days=7)
+        self.departure = self.today + timedelta(days=9)
+
+    def test_only_one_booking_created(self):
+
+        quote = quote_room(
+            self.room,
+            self.arrival,
+            self.departure
+        )
+
+        expected_quote = quote_snapshot(quote)
+
+        barrier = Barrier(2)
+
+        def worker(source):
+
+            try:
+
+                barrier.wait(timeout=10)
+
+                if source == 'direct':
+
+                    create_direct_booking(
+                        self.guest,
+                        self.room.pk,
+                        self.arrival,
+                        self.departure,
+                        expected_quote,
+                        uuid4().hex
+                    )
+
+                else:
+
+                    create_ota_booking(
+                        self.admin,
+                        self.room.pk,
+                        self.arrival,
+                        self.departure,
+                        'OTA-RACE-001',
+                        'Тестовый OTA-гость',
+                        'ota@example.com',
+                        '+70000000000'
+                    )
+
+                return True
+
+            except ValidationError:
+
+                return False
+
+            finally:
+
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+
+            results = list(
+                executor.map(
+                    worker,
+                    ['direct', 'ota']
+                )
+            )
+
+        self.assertCountEqual(
+            results,
+            [True, False]
+        )
+
+        self.assertEqual(
+            Booking.objects.filter(
+                room=self.room
+            ).count(),
+            1
+        )
+
+        booking = Booking.objects.get(
+            room=self.room
+        )
+
+        self.assertEqual(
+            booking.status,
+            Booking.Status.CONFIRMED
+        )
+
+        expected_payments = (
+            1
+            if booking.source == Booking.Source.DIRECT
+            else 0
+        )
+
+        self.assertEqual(
+            booking.payments.count(),
+            expected_payments
+        )

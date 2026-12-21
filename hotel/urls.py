@@ -78,6 +78,10 @@ urlpatterns = [
     path('administration/tasks/<int:task_id>/assign/', views.admin_task_assign, name='admin_task_assign'),
 
     path('staff/tasks/', views.staff_task_list, name='staff_task_list'),
-    
+
     path('staff/tasks/<int:task_id>/status/', views.staff_task_status, name='staff_task_status'),
+
+    path('administration/bookings/ota/create/', views.admin_ota_create, name='admin_ota_create'),
+
+    path('administration/bookings/<int:booking_id>/ota/cancel/', views.admin_ota_cancel, name='admin_ota_cancel'),
 ]

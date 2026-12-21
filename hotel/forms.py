@@ -4,7 +4,7 @@ from django.contrib.auth.forms import (
     AuthenticationForm
 )
 from .services.pricing import validate_rate_period
-from .models import User, RoomType, Room, Rate, Guest, Service
+from .models import User, RoomType, Room, Rate, Guest, Service, Booking
 from .services.reservations import validate_booking_dates
 
 from .services.checkin import checkin_rooms
@@ -317,3 +317,75 @@ class TaskAssignmentForm(forms.Form):
         ).order_by('email'),
         label='Сотрудник'
     )
+
+class OTABookingForm(RoomSearchForm):
+
+    external_ref = forms.CharField(
+        label='Внешний идентификатор бронирования',
+        max_length=Booking._meta.get_field(
+            'external_ref'
+        ).max_length
+    )
+
+    full_name = forms.CharField(
+        label='ФИО гостя',
+        max_length=Guest._meta.get_field(
+            'full_name'
+        ).max_length
+    )
+
+    email = forms.EmailField(
+        label='Контактный email'
+    )
+
+    phone = forms.CharField(
+        label='Номер телефона',
+        max_length=Guest._meta.get_field(
+            'phone'
+        ).max_length,
+        required=False
+    )
+
+    room = CheckinRoomChoiceField(
+        queryset=Room.objects.filter(
+            active=True
+        ).select_related(
+            'room_type'
+        ).order_by('number'),
+        label='Номер'
+    )
+
+    field_order = [
+        'external_ref',
+        'full_name',
+        'email',
+        'phone',
+        'room',
+        'arrival',
+        'departure'
+    ]
+
+    def clean_phone(self):
+
+        phone = self.cleaned_data['phone']
+
+        if not phone:
+            return phone
+
+        digits = ''.join(
+            char for char in phone if char.isdigit()
+        )
+
+        if (
+            not 7 <= len(digits) <= 15
+            or any(
+                char not in '0123456789+()- '
+                for char in phone
+            )
+        ):
+
+            raise forms.ValidationError(
+                'Введите корректный номер телефона.'
+            )
+
+        return phone

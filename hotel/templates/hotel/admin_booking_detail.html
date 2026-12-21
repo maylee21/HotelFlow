@@ -15,11 +15,33 @@
     </p>
 
     <p>Источник: {{ booking.get_source_display }}</p>
+
+    {% if booking.external_ref %}
+
+        <p>
+            Внешний идентификатор:
+            {{ booking.external_ref }}
+        </p>
+
+    {% endif %}
+
     <p>Номер: {{ booking.room.number }}</p>
     <p>Категория: {{ booking.room.room_type.name }}</p>
     <p>Дата заезда: {{ booking.arrival|date:"d.m.Y" }}</p>
     <p>Дата выезда: {{ booking.departure|date:"d.m.Y" }}</p>
     <p>Стоимость проживания: {{ booking.total_amount }} ₽</p>
+
+    {% if can_cancel_ota %}
+
+        <div class="actions">
+
+            <a class="button-danger" href="{% url 'admin_ota_cancel' booking.pk %}">
+                Отменить OTA-бронирование
+            </a>
+
+        </div>
+
+    {% endif %}
 
     <h2>Информация о госте</h2>
 

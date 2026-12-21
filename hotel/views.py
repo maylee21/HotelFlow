@@ -24,7 +24,8 @@ from .forms import (
     ServiceOrderForm,
     CheckinForm,
     CheckoutForm,
-    TaskAssignmentForm
+    TaskAssignmentForm,
+    OTABookingForm
 )
 from .decorators import role_required
 from .services.inventory import change_room_status
@@ -72,6 +73,12 @@ from .services.tasks import (
     is_task_overdue,
     assign_task,
     change_task_status
+)
+
+from .services.ota import (
+    create_ota_booking,
+    can_cancel_ota,
+    cancel_ota_booking
 )
 
 def register(request):
@@ -924,7 +931,8 @@ def admin_booking_detail(request, booking_id):
         'tasks': tasks,
         'can_checkin': can_checkin(booking),
         'can_checkout': can_checkout(booking),
-        'cleaning_tasks': cleaning_tasks
+        'cleaning_tasks': cleaning_tasks,
+        'can_cancel_ota': can_cancel_ota(booking)
     })
 
 @role_required(User.Role.ADMIN)
@@ -1238,3 +1246,108 @@ def staff_task_status(request, task_id):
         )
 
     return redirect('staff_task_list')
+
+
+@role_required(User.Role.ADMIN)
+@never_cache
+def admin_ota_create(request):
+
+    form = OTABookingForm(
+        request.POST or None
+    )
+
+    if request.method == 'POST' and form.is_valid():
+
+        try:
+
+            booking = create_ota_booking(
+                request.user,
+                form.cleaned_data['room'].pk,
+                form.cleaned_data['arrival'],
+                form.cleaned_data['departure'],
+                form.cleaned_data['external_ref'],
+                form.cleaned_data['full_name'],
+                form.cleaned_data['email'],
+                form.cleaned_data['phone']
+            )
+
+        except ValidationError as error:
+
+            form.add_error(None, error)
+
+        except IntegrityError:
+
+            form.add_error(
+                None,
+                'Не удалось создать OTA-бронирование. '
+                'Проверьте внешний идентификатор.'
+            )
+
+        else:
+
+            messages.success(
+                request,
+                'OTA-бронирование успешно создано.'
+            )
+
+            return redirect(
+                'admin_booking_detail',
+                booking_id=booking.pk
+            )
+
+    return render(request, 'hotel/admin_ota_create.html', {
+        'form': form
+    })
+
+
+@role_required(User.Role.ADMIN)
+def admin_ota_cancel(request, booking_id):
+
+    booking = get_object_or_404(
+        Booking,
+        pk=booking_id
+    )
+
+    if not can_cancel_ota(booking):
+
+        messages.error(
+            request,
+            'Отмена OTA-бронирования недоступна.'
+        )
+
+        return redirect(
+            'admin_booking_detail',
+            booking_id=booking.pk
+        )
+
+    if request.method == 'POST':
+
+        try:
+
+            cancel_ota_booking(
+                booking.pk,
+                request.user
+            )
+
+        except ValidationError as error:
+
+            messages.error(
+                request,
+                ' '.join(error.messages)
+            )
+
+        else:
+
+            messages.success(
+                request,
+                'OTA-бронирование успешно отменено.'
+            )
+
+        return redirect(
+            'admin_booking_detail',
+            booking_id=booking.pk
+        )
+
+    return render(request, 'hotel/admin_ota_cancel.html', {
+        'booking': booking
+    })

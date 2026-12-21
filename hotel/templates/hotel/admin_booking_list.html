@@ -7,6 +7,14 @@
 
     <h1>Управление бронированиями</h1>
 
+    <div class="actions">
+
+        <a class="button-link" href="{% url 'admin_ota_create' %}">
+            Создать OTA-бронирование
+        </a>
+
+    </div>
+
     <div class="table-container">
 
         <table>
@@ -14,6 +22,8 @@
             <thead>
                 <tr>
                     <th>№</th>
+                    <th>Источник</th>
+                    <th>Внешний ID</th>
                     <th>Гость</th>
                     <th>Номер</th>
                     <th>Заезд</th>
@@ -29,7 +39,10 @@
                 {% for booking in bookings %}
 
                     <tr>
+
                         <td>{{ booking.pk }}</td>
+                        <td>{{ booking.get_source_display }}</td>
+                        <td>{{ booking.external_ref|default:"—" }}</td>
                         <td>{{ booking.guest.full_name }}</td>
                         <td>{{ booking.room.number }}</td>
                         <td>{{ booking.arrival|date:"d.m.Y" }}</td>
@@ -42,24 +55,29 @@
                         </td>
 
                         <td>
+
                             {% if booking.precheckin_at %}
                                 Пройдена
                             {% else %}
                                 Не пройдена
                             {% endif %}
+
                         </td>
 
                         <td>
+
                             <a class="button-link button-small" href="{% url 'admin_booking_detail' booking.pk %}">
                                 Открыть
                             </a>
+
                         </td>
+
                     </tr>
 
                 {% empty %}
 
                     <tr>
-                        <td colspan="8">
+                        <td colspan="10">
                             Бронирования отсутствуют.
                         </td>
                     </tr>

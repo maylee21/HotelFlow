@@ -1,0 +1,55 @@
+{% extends 'hotel/base.html' %}
+
+{% block title %}Отмена OTA-бронирования — HotelFlow{% endblock %}
+
+{% block content %}
+<section class="dashboard">
+
+    <h1>Отмена OTA-бронирования</h1>
+
+    <p>Бронирование №{{ booking.pk }}</p>
+
+    <p>
+        Внешний идентификатор:
+        {{ booking.external_ref }}
+    </p>
+
+    <p>Гость: {{ booking.guest.full_name }}</p>
+    <p>Номер: {{ booking.room.number }}</p>
+    <p>Дата заезда: {{ booking.arrival|date:"d.m.Y" }}</p>
+    <p>Дата выезда: {{ booking.departure|date:"d.m.Y" }}</p>
+
+    <div class="checkout-warning">
+
+        <p>
+            При подтверждении бронирование будет отменено,
+            а даты проживания освобождены.
+        </p>
+
+        <p>
+            Отмена выполняется только в HotelFlow.
+            Внешняя площадка автоматически не уведомляется.
+        </p>
+
+    </div>
+
+    <form method="post">
+
+        {% csrf_token %}
+
+        <div class="actions">
+
+            <button type="submit">
+                Подтвердить отмену
+            </button>
+
+            <a class="button-link button-secondary" href="{% url 'admin_booking_detail' booking.pk %}">
+                Назад
+            </a>
+
+        </div>
+
+    </form>
+
+</section>
+{% endblock %}
