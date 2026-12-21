@@ -1,0 +1,78 @@
+{% extends 'hotel/base.html' %}
+
+{% block title %}Выселение гостя — HotelFlow{% endblock %}
+
+{% block content %}
+<section class="dashboard">
+
+    <h1>Выселение гостя</h1>
+
+    <p>Бронирование №{{ booking.pk }}</p>
+    <p>Гость: {{ booking.guest.full_name }}</p>
+    <p>Номер: {{ booking.room.number }}</p>
+
+    <p>
+        Плановая дата выезда:
+        {{ booking.departure|date:"d.m.Y" }}
+    </p>
+
+    {% if pending_tasks %}
+
+        <div class="checkout-warning">
+
+            <h2>Незавершённые услуги</h2>
+
+            <p>
+                У гостя имеются невыполненные заказы.
+                При выселении они будут отменены.
+            </p>
+
+            <ul>
+
+                {% for task in pending_tasks %}
+
+                    <li>
+                        {{ task.service.name }} —
+                        {{ task.quantity }} шт.
+                        ({{ task.get_status_display }})
+                    </li>
+
+                {% endfor %}
+
+            </ul>
+
+        </div>
+
+    {% else %}
+
+        <p>Незавершённые заказы услуг отсутствуют.</p>
+
+    {% endif %}
+
+    <p>
+        После подтверждения бронирование будет завершено,
+        а номер передан на уборку.
+    </p>
+
+    <form method="post">
+
+        {% csrf_token %}
+
+        {{ form.as_p }}
+
+        <div class="actions">
+
+            <button type="submit">
+                Подтвердить выселение
+            </button>
+
+            <a class="button-link button-secondary" href="{% url 'admin_booking_detail' booking.pk %}">
+                Назад
+            </a>
+
+        </div>
+
+    </form>
+
+</section>
+{% endblock %}

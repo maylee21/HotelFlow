@@ -282,3 +282,28 @@ class CheckinForm(forms.Form):
         if rooms.filter(pk=booking.room_id).exists():
 
             self.initial['room'] = booking.room_id
+
+class CheckoutForm(forms.Form):
+
+    confirm_checkout = forms.BooleanField(
+        label='Подтверждаю выселение гостя',
+        required=True
+    )
+
+    confirm_unfinished = forms.BooleanField(
+        label='Подтверждаю отмену незавершённых услуг',
+        required=True
+    )
+
+    def __init__(
+        self,
+        *args,
+        has_unfinished=False,
+        **kwargs
+    ):
+
+        super().__init__(*args, **kwargs)
+
+        if not has_unfinished:
+
+            self.fields.pop('confirm_unfinished')

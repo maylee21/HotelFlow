@@ -60,6 +60,12 @@ from .services.checkin import (
 
 from .services.inventory import change_room_status
 
+from .services.checkout import (
+    can_checkout,
+    unfinished_service_tasks,
+    complete_checkout
+)
+
 class UserModelTest(TestCase):
 
     def test_create_guest(self):
@@ -2961,4 +2967,512 @@ class CheckinTest(TestCase):
         self.assertEqual(
             self.booking.status,
             Booking.Status.CONFIRMED
+        )
+
+@override_settings(
+    DOCUMENT_ENCRYPTION_KEY=Fernet.generate_key().decode()
+)
+class CheckoutTest(TestCase):
+
+    @classmethod
+    def setUpTestData(cls):
+
+        cls.today = timezone.localdate()
+
+        cls.user = User.objects.create_user(
+            email='guest@test.ru',
+            password='TestPassword123!',
+            role=User.Role.GUEST
+        )
+
+        cls.admin = User.objects.create_user(
+            email='admin@test.ru',
+            password='TestPassword123!',
+            role=User.Role.ADMIN
+        )
+
+        cls.manager = User.objects.create_user(
+            email='manager@test.ru',
+            password='TestPassword123!',
+            role=User.Role.MANAGER
+        )
+
+        cls.guest = Guest.objects.create(
+            user=cls.user,
+            full_name='Тестовый гость',
+            email=cls.user.email,
+            phone='+70000000000'
+        )
+
+        cls.room_type = RoomType.objects.create(
+            name='Стандарт',
+            capacity=2,
+            description='Стандартный номер'
+        )
+
+        cls.room = Room.objects.create(
+            room_type=cls.room_type,
+            number='101',
+            status=Room.Status.FREE,
+            active=True
+        )
+
+        Rate.objects.create(
+            room_type=cls.room_type,
+            name='Базовый',
+            night_price=Decimal('3000.00'),
+            valid_from=cls.today,
+            valid_to=cls.today + timedelta(days=30),
+            free_cancel_hours=48,
+            active=True
+        )
+
+        cls.service = Service.objects.create(
+            name='Завтрак',
+            price=Decimal('800.00'),
+            active=True
+        )
+
+        cls.transfer = Service.objects.create(
+            name='Трансфер',
+            price=Decimal('1500.00'),
+            active=True
+        )
+
+        cls.arrival = cls.today
+        cls.departure = cls.today + timedelta(days=3)
+
+        quote = quote_room(
+            cls.room,
+            cls.arrival,
+            cls.departure
+        )
+
+        cls.booking = create_direct_booking(
+            cls.guest,
+            cls.room.pk,
+            cls.arrival,
+            cls.departure,
+            quote_snapshot(quote),
+            uuid4().hex
+        )
+
+        document_data = {
+            'full_name': 'Тестов Иван Иванович',
+            'email': 'guest@example.com',
+            'phone': '+70000000000',
+            'passport_series': '0000',
+            'passport_number': '000000',
+            'consent': True
+        }
+
+        cls.booking = complete_checkin(
+            cls.booking.pk,
+            cls.room.pk,
+            cls.admin,
+            True,
+            document_data
+        )
+
+    def create_order(self, service=None):
+
+        return order_service(
+            self.booking.pk,
+            self.user,
+            (service or self.service).pk,
+            1
+        )
+
+    def test_checkout_view_success(self):
+
+        self.client.force_login(self.admin)
+
+        response = self.client.post(
+            reverse(
+                'admin_booking_checkout',
+                args=[self.booking.pk]
+            ),
+            {
+                'confirm_checkout': True
+            }
+        )
+
+        self.assertRedirects(
+            response,
+            reverse(
+                'admin_booking_detail',
+                args=[self.booking.pk]
+            )
+        )
+
+        self.booking.refresh_from_db()
+        self.room.refresh_from_db()
+
+        self.assertEqual(
+            self.booking.status,
+            Booking.Status.COMPLETED
+        )
+
+        self.assertEqual(
+            self.room.status,
+            Room.Status.CLEANING
+        )
+
+        self.assertIsNotNone(self.booking.checkout_at)
+
+        self.assertEqual(
+            self.booking.checked_out_by,
+            self.admin
+        )
+
+        self.assertEqual(
+            self.booking.departure,
+            self.departure
+        )
+
+        task = self.booking.tasks.get(
+            kind=Task.Kind.CLEANING
+        )
+
+        self.assertEqual(task.room, self.room)
+
+        self.assertEqual(
+            task.status,
+            Task.Status.CREATED
+        )
+
+        self.assertEqual(
+            task.due_at,
+            self.booking.checkout_at + timedelta(hours=2)
+        )
+
+        self.assertTrue(
+            RoomStatusHistory.objects.filter(
+                room=self.room,
+                old_status=Room.Status.OCCUPIED,
+                new_status=Room.Status.CLEANING,
+                actor=self.admin
+            ).exists()
+        )
+
+        self.assertEqual(
+            self.booking.payments.get().status,
+            Payment.Status.PAID
+        )
+
+    def test_checkout_form_requires_confirmation(self):
+
+        self.client.force_login(self.admin)
+
+        url = reverse(
+            'admin_booking_checkout',
+            args=[self.booking.pk]
+        )
+
+        response = self.client.get(url)
+
+        self.assertEqual(response.status_code, 200)
+
+        response = self.client.post(url, {})
+
+        self.assertIn(
+            'confirm_checkout',
+            response.context['form'].errors
+        )
+
+        self.booking.refresh_from_db()
+
+        self.assertEqual(
+            self.booking.status,
+            Booking.Status.CHECKED_IN
+        )
+
+    def test_checkout_warning_requires_confirmation(self):
+
+        task = self.create_order()
+
+        self.client.force_login(self.admin)
+
+        url = reverse(
+            'admin_booking_checkout',
+            args=[self.booking.pk]
+        )
+
+        response = self.client.get(url)
+
+        self.assertIn(
+            task,
+            response.context['pending_tasks']
+        )
+
+        response = self.client.post(url, {
+            'confirm_checkout': True
+        })
+
+        self.assertIn(
+            'confirm_unfinished',
+            response.context['form'].errors
+        )
+
+        self.booking.refresh_from_db()
+
+        self.assertEqual(
+            self.booking.status,
+            Booking.Status.CHECKED_IN
+        )
+
+        response = self.client.post(url, {
+            'confirm_checkout': True,
+            'confirm_unfinished': True
+        })
+
+        self.assertRedirects(
+            response,
+            reverse(
+                'admin_booking_detail',
+                args=[self.booking.pk]
+            )
+        )
+
+        task.refresh_from_db()
+
+        self.assertEqual(
+            task.status,
+            Task.Status.CANCELLED
+        )
+
+    def test_checkout_rejects_pending_without_confirmation(self):
+
+        task = self.create_order()
+
+        with self.assertRaises(ValidationError):
+
+            complete_checkout(
+                self.booking.pk,
+                self.admin
+            )
+
+        self.booking.refresh_from_db()
+        self.room.refresh_from_db()
+        task.refresh_from_db()
+
+        self.assertEqual(
+            self.booking.status,
+            Booking.Status.CHECKED_IN
+        )
+
+        self.assertEqual(
+            self.room.status,
+            Room.Status.OCCUPIED
+        )
+
+        self.assertEqual(
+            task.status,
+            Task.Status.CREATED
+        )
+
+        self.assertFalse(
+            self.booking.tasks.filter(
+                kind=Task.Kind.CLEANING
+            ).exists()
+        )
+
+    def test_checkout_cancels_only_unfinished_services(self):
+
+        completed_task = self.create_order()
+
+        completed_task.status = Task.Status.COMPLETED
+        completed_task.completed_at = timezone.now()
+
+        completed_task.save(update_fields=[
+            'status',
+            'completed_at'
+        ])
+
+        created_task = self.create_order()
+
+        progress_task = self.create_order(
+            self.transfer
+        )
+
+        progress_task.status = Task.Status.IN_PROGRESS
+
+        progress_task.save(
+            update_fields=['status']
+        )
+
+        self.assertEqual(
+            unfinished_service_tasks(
+                self.booking
+            ).count(),
+            2
+        )
+
+        complete_checkout(
+            self.booking.pk,
+            self.admin,
+            confirm_unfinished=True
+        )
+
+        completed_task.refresh_from_db()
+        created_task.refresh_from_db()
+        progress_task.refresh_from_db()
+
+        self.assertEqual(
+            completed_task.status,
+            Task.Status.COMPLETED
+        )
+
+        self.assertEqual(
+            created_task.status,
+            Task.Status.CANCELLED
+        )
+
+        self.assertEqual(
+            progress_task.status,
+            Task.Status.CANCELLED
+        )
+
+    def test_repeated_checkout(self):
+
+        complete_checkout(
+            self.booking.pk,
+            self.admin
+        )
+
+        with self.assertRaises(ValidationError):
+
+            complete_checkout(
+                self.booking.pk,
+                self.admin
+            )
+
+        self.assertEqual(
+            self.booking.tasks.filter(
+                kind=Task.Kind.CLEANING
+            ).count(),
+            1
+        )
+
+    def test_checkout_forbidden_for_inactive_booking(self):
+
+        for status in [
+            Booking.Status.CONFIRMED,
+            Booking.Status.CANCELLED,
+            Booking.Status.COMPLETED
+        ]:
+
+            with self.subTest(status=status):
+
+                self.booking.status = status
+                self.booking.save(update_fields=['status'])
+
+                self.assertFalse(
+                    can_checkout(self.booking)
+                )
+
+                with self.assertRaises(ValidationError):
+
+                    complete_checkout(
+                        self.booking.pk,
+                        self.admin
+                    )
+
+    def test_checkout_forbidden_for_non_admins(self):
+
+        for user in [self.user, self.manager]:
+
+            self.client.force_login(user)
+
+            response = self.client.get(
+                reverse(
+                    'admin_booking_checkout',
+                    args=[self.booking.pk]
+                )
+            )
+
+            self.assertEqual(response.status_code, 403)
+
+            with self.assertRaises(ValidationError):
+
+                complete_checkout(
+                    self.booking.pk,
+                    user
+                )
+
+    def test_checkout_requires_occupied_room(self):
+
+        self.room.status = Room.Status.CLEANING
+        self.room.save(update_fields=['status'])
+
+        with self.assertRaises(ValidationError):
+
+            complete_checkout(
+                self.booking.pk,
+                self.admin
+            )
+
+        self.booking.refresh_from_db()
+
+        self.assertEqual(
+            self.booking.status,
+            Booking.Status.CHECKED_IN
+        )
+
+    def test_room_availability_after_checkout(self):
+
+        complete_checkout(
+            self.booking.pk,
+            self.admin
+        )
+
+        self.assertFalse(
+            available_rooms(
+                self.today,
+                self.today + timedelta(days=1)
+            ).filter(pk=self.room.pk).exists()
+        )
+
+        self.assertTrue(
+            available_rooms(
+                self.today + timedelta(days=1),
+                self.today + timedelta(days=2)
+            ).filter(pk=self.room.pk).exists()
+        )
+
+    def test_guest_operations_after_checkout(self):
+
+        complete_checkout(
+            self.booking.pk,
+            self.admin
+        )
+
+        self.booking.refresh_from_db()
+
+        self.assertFalse(
+            can_order_services(self.booking)
+        )
+
+        self.assertFalse(
+            can_cancel_booking(self.booking)
+        )
+
+        self.assertFalse(
+            can_checkin(self.booking)
+        )
+
+        with self.assertRaises(ValidationError):
+            self.create_order()
+
+        self.client.force_login(self.admin)
+
+        response = self.client.get(
+            reverse(
+                'admin_booking_detail',
+                args=[self.booking.pk]
+            )
+        )
+
+        self.assertIsNone(
+            response.context['document']
         )

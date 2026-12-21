@@ -92,6 +92,62 @@
 
     {% endif %}
 
+    {% if can_checkout or booking.checkout_at %}
+
+        <h2>Выселение</h2>
+
+        {% if booking.checkout_at %}
+
+            <p>
+                Дата и время выселения:
+                {{ booking.checkout_at|date:"d.m.Y H:i" }}
+            </p>
+
+            <p>
+                Ответственный администратор:
+                {{ booking.checked_out_by.email }}
+            </p>
+
+        {% endif %}
+
+        {% if can_checkout %}
+
+            <div class="actions">
+
+                <a class="button-danger" href="{% url 'admin_booking_checkout' booking.pk %}">
+                    Выселить гостя
+                </a>
+
+            </div>
+
+        {% endif %}
+
+    {% endif %}
+
+    {% if cleaning_tasks %}
+
+        <h2>Уборка номера</h2>
+
+        {% for task in cleaning_tasks %}
+
+            <p>Задача №{{ task.pk }}</p>
+
+            <p>
+                Статус:
+                <span class="status status-{{ task.status }}">
+                    {{ task.get_status_display }}
+                </span>
+            </p>
+
+            <p>
+                Срок выполнения:
+                {{ task.due_at|date:"d.m.Y H:i" }}
+            </p>
+
+        {% endfor %}
+
+    {% endif %}
+
     <h2>Дополнительные услуги</h2>
 
     <div class="table-container">

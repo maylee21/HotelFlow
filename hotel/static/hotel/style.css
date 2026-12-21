@@ -497,3 +497,21 @@ tbody tr:hover {
     background-color: #f2d5ce;
     color: #873e34;
 }
+
+.checkout-warning {
+    background-color: #fff3df;
+    border: 1px solid #e4c69b;
+    border-radius: 10px;
+    padding: 18px 22px;
+    margin: 20px 0;
+    color: #795731;
+}
+
+.checkout-warning h2 {
+    color: #795731;
+    margin-top: 0;
+}
+
+.checkout-warning li {
+    margin-bottom: 6px;
+}

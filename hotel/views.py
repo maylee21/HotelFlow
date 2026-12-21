@@ -12,7 +12,7 @@ from django.contrib import messages
 from django.urls import reverse
 from django.views.decorators.http import require_POST
 
-from .models import User, Guest, Room, Rate, Booking
+from .models import User, Guest, Room, Rate, Booking, Task
 from .forms import (
     RegistrationForm,
     RoomTypeForm,
@@ -22,7 +22,8 @@ from .forms import (
     RoomSearchForm,
     PrecheckinForm,
     ServiceOrderForm,
-    CheckinForm
+    CheckinForm,
+    CheckoutForm
 )
 from .decorators import role_required
 from .services.inventory import change_room_status
@@ -57,6 +58,12 @@ from .services.checkin import (
     can_checkin,
     requires_guest_document,
     complete_checkin
+)
+
+from .services.checkout import (
+    can_checkout,
+    unfinished_service_tasks,
+    complete_checkout
 )
 
 def register(request):
@@ -898,12 +905,18 @@ def admin_booking_detail(request, booking_id):
         service__isnull=False
     ).select_related('service')
 
+    cleaning_tasks = booking.tasks.filter(
+        kind=Task.Kind.CLEANING
+    )
+
     return render(request, 'hotel/admin_booking_detail.html', {
         'booking': booking,
         'document': document,
         'document_error': document_error,
         'tasks': tasks,
-        'can_checkin': can_checkin(booking)
+        'can_checkin': can_checkin(booking),
+        'can_checkout': can_checkout(booking),
+        'cleaning_tasks': cleaning_tasks
     })
 
 @role_required(User.Role.ADMIN)
@@ -1015,4 +1028,77 @@ def booking_checkin(request, booking_id):
         'document': document,
         'document_error': document_error,
         'has_rooms': form.fields['room'].queryset.exists()
+    })
+
+@role_required(User.Role.ADMIN)
+def admin_booking_checkout(request, booking_id):
+
+    booking = get_object_or_404(
+        Booking,
+        pk=booking_id
+    )
+
+    if not can_checkout(booking):
+
+        messages.error(
+            request,
+            'Выселение недоступно.'
+        )
+
+        return redirect(
+            'admin_booking_detail',
+            booking_id=booking.pk
+        )
+
+    pending_tasks = list(
+        unfinished_service_tasks(
+            booking
+        ).select_related('service')
+    )
+
+    form = CheckoutForm(
+        request.POST if request.method == 'POST' else None,
+        has_unfinished=bool(pending_tasks)
+    )
+
+    if request.method == 'POST' and form.is_valid():
+
+        try:
+
+            complete_checkout(
+                booking.pk,
+                request.user,
+                form.cleaned_data.get(
+                    'confirm_unfinished',
+                    False
+                )
+            )
+
+        except ValidationError as error:
+
+            form.add_error(None, error)
+
+        except IntegrityError:
+
+            form.add_error(
+                None,
+                'Не удалось выполнить выселение.'
+            )
+
+        else:
+
+            messages.success(
+                request,
+                'Гость успешно выселен. Создана задача на уборку.'
+            )
+
+            return redirect(
+                'admin_booking_detail',
+                booking_id=booking.pk
+            )
+
+    return render(request, 'hotel/admin_booking_checkout.html', {
+        'booking': booking,
+        'form': form,
+        'pending_tasks': pending_tasks
     })
