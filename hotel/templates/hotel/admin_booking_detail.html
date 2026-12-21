@@ -1,0 +1,125 @@
+{% extends 'hotel/base.html' %}
+
+{% block title %}Бронирование №{{ booking.pk }} — HotelFlow{% endblock %}
+
+{% block content %}
+<section class="dashboard">
+
+    <h1>Бронирование №{{ booking.pk }}</h1>
+
+    <p>
+        Статус:
+        <span class="status status-{{ booking.status }}">
+            {{ booking.get_status_display }}
+        </span>
+    </p>
+
+    <p>Источник: {{ booking.get_source_display }}</p>
+    <p>Номер: {{ booking.room.number }}</p>
+    <p>Категория: {{ booking.room.room_type.name }}</p>
+    <p>Дата заезда: {{ booking.arrival|date:"d.m.Y" }}</p>
+    <p>Дата выезда: {{ booking.departure|date:"d.m.Y" }}</p>
+    <p>Стоимость проживания: {{ booking.total_amount }} ₽</p>
+
+    <h2>Информация о госте</h2>
+
+    <p>ФИО: {{ booking.guest.full_name }}</p>
+    <p>Email: {{ booking.guest.email }}</p>
+    <p>Телефон: {{ booking.guest.phone|default:"Не указан" }}</p>
+
+    <h2>Онлайн-регистрация</h2>
+
+    {% if booking.precheckin_at %}
+
+        <p>Онлайн-регистрация пройдена.</p>
+
+        <p>
+            Дата регистрации:
+            {{ booking.precheckin_at|date:"d.m.Y H:i" }}
+        </p>
+
+        {% if document %}
+
+            <p>Серия паспорта: {{ document.series }}</p>
+            <p>Номер паспорта: {{ document.number }}</p>
+
+            <p>
+                Согласие получено:
+                {{ booking.guest.consent_at|date:"d.m.Y H:i" }}
+            </p>
+
+        {% elif document_error %}
+
+            <p>{{ document_error }}</p>
+
+        {% else %}
+
+            <p>Паспортные данные недоступны для просмотра.</p>
+
+        {% endif %}
+
+    {% else %}
+
+        <p>Онлайн-регистрация не пройдена.</p>
+
+    {% endif %}
+
+    <h2>Дополнительные услуги</h2>
+
+    <div class="table-container">
+
+        <table>
+
+            <thead>
+                <tr>
+                    <th>Услуга</th>
+                    <th>Количество</th>
+                    <th>Цена</th>
+                    <th>Срок выполнения</th>
+                    <th>Статус</th>
+                </tr>
+            </thead>
+
+            <tbody>
+
+                {% for task in tasks %}
+
+                    <tr>
+                        <td>{{ task.service.name }}</td>
+                        <td>{{ task.quantity }}</td>
+                        <td>{{ task.unit_price }} ₽</td>
+                        <td>{{ task.due_at|date:"d.m.Y H:i" }}</td>
+
+                        <td>
+                            <span class="status status-{{ task.status }}">
+                                {{ task.get_status_display }}
+                            </span>
+                        </td>
+                    </tr>
+
+                {% empty %}
+
+                    <tr>
+                        <td colspan="5">
+                            Дополнительные услуги не заказаны.
+                        </td>
+                    </tr>
+
+                {% endfor %}
+
+            </tbody>
+
+        </table>
+
+    </div>
+
+    <div class="actions">
+
+        <a class="button-link button-secondary" href="{% url 'admin_booking_list' %}">
+            Назад к бронированиям
+        </a>
+
+    </div>
+
+</section>
+{% endblock %}

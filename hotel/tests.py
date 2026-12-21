@@ -2,8 +2,12 @@ from datetime import date, timedelta
 from decimal import Decimal
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
+from uuid import uuid4
+from unittest.mock import patch
 
-from django.test import TestCase, TransactionTestCase
+from cryptography.fernet import Fernet
+
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.db import IntegrityError, transaction, connections
 from django.utils import timezone
 from django.urls import reverse
@@ -31,11 +35,21 @@ from .services.reservations import (
     can_cancel_booking,
     cancel_booking,
     booking_snapshot,
-    change_booking_dates
+    change_booking_dates,
+    scheduled_checkin
 )
 
-from uuid import uuid4
-from unittest.mock import patch
+from .services.encryption import decrypt_document
+
+from .services.precheckin import (
+    can_precheckin,
+    complete_precheckin
+)
+
+from .services.guest_services import (
+    can_order_services,
+    order_service
+)
 
 class UserModelTest(TestCase):
 
@@ -1800,4 +1814,599 @@ class BookingManagementTest(TestCase):
         self.assertEqual(
             self.booking.status,
             Booking.Status.CANCELLED
+        )
+
+@override_settings(
+    DOCUMENT_ENCRYPTION_KEY=Fernet.generate_key().decode()
+)
+class PrecheckinAndServicesTest(TestCase):
+
+    @classmethod
+    def setUpTestData(cls):
+
+        cls.today = timezone.localdate()
+
+        cls.user = User.objects.create_user(
+            email='guest@test.ru',
+            password='TestPassword123!',
+            role=User.Role.GUEST
+        )
+
+        cls.admin = User.objects.create_user(
+            email='admin@test.ru',
+            password='TestPassword123!',
+            role=User.Role.ADMIN
+        )
+
+        cls.manager = User.objects.create_user(
+            email='manager@test.ru',
+            password='TestPassword123!',
+            role=User.Role.MANAGER
+        )
+
+        cls.other_user = User.objects.create_user(
+            email='other@test.ru',
+            password='TestPassword123!',
+            role=User.Role.GUEST
+        )
+
+        cls.guest = Guest.objects.create(
+            user=cls.user,
+            full_name='Тестовый гость',
+            email=cls.user.email,
+            phone='+70000000000'
+        )
+
+        cls.room_type = RoomType.objects.create(
+            name='Стандарт',
+            capacity=2,
+            description='Стандартный номер'
+        )
+
+        cls.room = Room.objects.create(
+            room_type=cls.room_type,
+            number='101',
+            status=Room.Status.FREE,
+            active=True
+        )
+
+        Rate.objects.create(
+            room_type=cls.room_type,
+            name='Базовый',
+            night_price=Decimal('3000.00'),
+            valid_from=cls.today,
+            valid_to=cls.today + timedelta(days=30),
+            free_cancel_hours=48,
+            active=True
+        )
+
+        cls.service = Service.objects.create(
+            name='Завтрак',
+            price=Decimal('800.00'),
+            active=True
+        )
+
+        cls.arrival = cls.today + timedelta(days=7)
+        cls.departure = cls.today + timedelta(days=9)
+
+        quote = quote_room(
+            cls.room,
+            cls.arrival,
+            cls.departure
+        )
+
+        cls.booking = create_direct_booking(
+            cls.guest,
+            cls.room.pk,
+            cls.arrival,
+            cls.departure,
+            quote_snapshot(quote),
+            uuid4().hex
+        )
+
+        cls.form_data = {
+            'full_name': 'Тестов Иван Иванович',
+            'email': 'contact@example.com',
+            'phone': '+70000000000',
+            'passport_series': '0000',
+            'passport_number': '000000',
+            'consent': True
+        }
+
+    def precheckin(self):
+
+        return complete_precheckin(
+            self.booking.pk,
+            self.user,
+            self.form_data
+        )
+
+    def create_order(self, quantity=2):
+
+        return order_service(
+            self.booking.pk,
+            self.user,
+            self.service.pk,
+            quantity
+        )
+
+    def test_precheckin_success(self):
+
+        self.client.force_login(self.user)
+
+        response = self.client.post(
+            reverse(
+                'booking_precheckin',
+                args=[self.booking.pk]
+            ),
+            self.form_data
+        )
+
+        self.assertRedirects(
+            response,
+            reverse(
+                'booking_detail',
+                args=[self.booking.pk]
+            )
+        )
+
+        self.booking.refresh_from_db()
+        self.guest.refresh_from_db()
+
+        self.assertIsNotNone(self.booking.precheckin_at)
+        self.assertIsNotNone(self.guest.consent_at)
+        self.assertIsNotNone(self.guest.document_data)
+
+        self.assertEqual(
+            self.booking.status,
+            Booking.Status.CONFIRMED
+        )
+
+        self.assertNotIn(
+            b'"number"',
+            bytes(self.guest.document_data)
+        )
+
+        self.assertEqual(
+            decrypt_document(self.guest.document_data),
+            {
+                'series': '0000',
+                'number': '000000'
+            }
+        )
+
+        self.assertEqual(
+            self.guest.email,
+            'contact@example.com'
+        )
+
+    def test_precheckin_rejects_invalid_passport(self):
+
+        self.client.force_login(self.user)
+
+        url = reverse(
+            'booking_precheckin',
+            args=[self.booking.pk]
+        )
+
+        for field, value in [
+            ('passport_series', '123'),
+            ('passport_number', '12345'),
+            ('passport_series', 'abcd')
+        ]:
+
+            with self.subTest(field=field, value=value):
+
+                data = self.form_data.copy()
+                data[field] = value
+
+                response = self.client.post(url, data)
+
+                self.assertEqual(response.status_code, 200)
+
+                self.assertIn(
+                    field,
+                    response.context['form'].errors
+                )
+
+        self.booking.refresh_from_db()
+
+        self.assertIsNone(self.booking.precheckin_at)
+
+    def test_precheckin_requires_phone_and_consent(self):
+
+        self.client.force_login(self.user)
+
+        url = reverse(
+            'booking_precheckin',
+            args=[self.booking.pk]
+        )
+
+        data = self.form_data.copy()
+        data['phone'] = 'abc'
+        data.pop('consent')
+
+        response = self.client.post(url, data)
+
+        self.assertIn(
+            'phone',
+            response.context['form'].errors
+        )
+
+        self.assertIn(
+            'consent',
+            response.context['form'].errors
+        )
+
+        self.booking.refresh_from_db()
+
+        self.assertIsNone(self.booking.precheckin_at)
+
+    def test_precheckin_forbidden_on_or_after_arrival(self):
+
+        for current_date in [
+            self.arrival,
+            self.arrival + timedelta(days=1),
+            self.departure + timedelta(days=1)
+        ]:
+
+            with self.subTest(current_date=current_date):
+
+                with patch(
+                    'hotel.services.precheckin.timezone.localdate',
+                    return_value=current_date
+                ):
+
+                    self.assertFalse(
+                        can_precheckin(self.booking)
+                    )
+
+                    with self.assertRaises(ValidationError):
+                        self.precheckin()
+
+    def test_precheckin_forbidden_for_inactive_booking(self):
+
+        for status in [
+            Booking.Status.CANCELLED,
+            Booking.Status.CHECKED_IN,
+            Booking.Status.COMPLETED
+        ]:
+
+            with self.subTest(status=status):
+
+                self.booking.status = status
+                self.booking.save(update_fields=['status'])
+
+                self.assertFalse(
+                    can_precheckin(self.booking)
+                )
+
+                with self.assertRaises(ValidationError):
+                    self.precheckin()
+
+    def test_other_guest_cannot_manage_precheckin_or_services(self):
+
+        self.client.force_login(self.other_user)
+
+        for url_name in [
+            'booking_precheckin',
+            'booking_services'
+        ]:
+
+            response = self.client.get(
+                reverse(
+                    url_name,
+                    args=[self.booking.pk]
+                )
+            )
+
+            self.assertEqual(response.status_code, 404)
+
+        with self.assertRaises(ValidationError):
+
+            complete_precheckin(
+                self.booking.pk,
+                self.other_user,
+                self.form_data
+            )
+
+        with self.assertRaises(ValidationError):
+
+            order_service(
+                self.booking.pk,
+                self.other_user,
+                self.service.pk,
+                1
+            )
+
+    def test_invalid_encrypted_document(self):
+
+        with self.assertRaises(ValidationError):
+            decrypt_document(b'invalid-token')
+
+    def test_admin_can_view_document_and_services(self):
+
+        self.precheckin()
+        task = self.create_order()
+
+        self.client.force_login(self.admin)
+
+        response = self.client.get(
+            reverse(
+                'admin_booking_detail',
+                args=[self.booking.pk]
+            )
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        self.assertEqual(
+            response.context['document'],
+            {
+                'series': '0000',
+                'number': '000000'
+            }
+        )
+
+        self.assertIn(
+            task,
+            response.context['tasks']
+        )
+
+    def test_admin_pages_forbidden_for_guest_and_manager(self):
+
+        for user in [self.user, self.manager]:
+
+            self.client.force_login(user)
+
+            response = self.client.get(
+                reverse('admin_booking_list')
+            )
+
+            self.assertEqual(response.status_code, 403)
+
+            response = self.client.get(
+                reverse(
+                    'admin_booking_detail',
+                    args=[self.booking.pk]
+                )
+            )
+
+            self.assertEqual(response.status_code, 403)
+
+    def test_admin_hides_cancelled_document(self):
+
+        self.precheckin()
+
+        cancel_booking(
+            self.booking.pk,
+            self.user
+        )
+
+        self.client.force_login(self.admin)
+
+        response = self.client.get(
+            reverse(
+                'admin_booking_detail',
+                args=[self.booking.pk]
+            )
+        )
+
+        self.assertIsNone(response.context['document'])
+
+    def test_order_service_without_precheckin(self):
+
+        self.assertIsNone(self.booking.precheckin_at)
+
+        task = self.create_order()
+
+        self.assertEqual(task.booking, self.booking)
+        self.assertEqual(task.room, self.room)
+        self.assertEqual(task.service, self.service)
+        self.assertEqual(task.quantity, 2)
+        self.assertEqual(task.status, Task.Status.CREATED)
+
+        self.assertEqual(
+            task.unit_price,
+            Decimal('800.00')
+        )
+
+        self.assertEqual(
+            task.quantity * task.unit_price,
+            Decimal('1600.00')
+        )
+
+        self.assertEqual(
+            task.due_at,
+            scheduled_checkin(self.arrival)
+        )
+
+        self.booking.refresh_from_db()
+
+        self.assertEqual(
+            self.booking.total_amount,
+            Decimal('6000.00')
+        )
+
+    def test_service_price_is_preserved(self):
+
+        task = self.create_order()
+
+        self.service.price = Decimal('1000.00')
+        self.service.save(update_fields=['price'])
+
+        task.refresh_from_db()
+
+        self.assertEqual(
+            task.unit_price,
+            Decimal('800.00')
+        )
+
+    def test_service_order_view_after_precheckin(self):
+
+        self.precheckin()
+
+        self.client.force_login(self.user)
+
+        response = self.client.post(
+            reverse(
+                'booking_services',
+                args=[self.booking.pk]
+            ),
+            {
+                'service': self.service.pk,
+                'quantity': 2
+            },
+            follow=True
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        self.assertEqual(
+            response.context['total'],
+            Decimal('1600.00')
+        )
+
+        self.assertEqual(
+            self.booking.tasks.count(),
+            1
+        )
+
+    def test_invalid_service_order(self):
+
+        for quantity in [0, -1, 11]:
+
+            with self.subTest(quantity=quantity):
+
+                with self.assertRaises(ValidationError):
+                    self.create_order(quantity)
+
+        self.service.active = False
+        self.service.save(update_fields=['active'])
+
+        with self.assertRaises(ValidationError):
+            self.create_order()
+
+        self.assertEqual(
+            self.booking.tasks.count(),
+            0
+        )
+
+    def test_duplicate_order_and_repeat_after_completion(self):
+
+        task = self.create_order()
+
+        with self.assertRaises(ValidationError):
+            self.create_order()
+
+        task.status = Task.Status.COMPLETED
+        task.completed_at = timezone.now()
+
+        task.save(update_fields=[
+            'status',
+            'completed_at'
+        ])
+
+        new_task = self.create_order()
+
+        self.assertNotEqual(task.pk, new_task.pk)
+
+        self.assertEqual(
+            self.booking.tasks.count(),
+            2
+        )
+
+    def test_order_service_during_stay(self):
+
+        self.booking.status = Booking.Status.CHECKED_IN
+        self.booking.checkin_at = timezone.now()
+
+        self.booking.save(update_fields=[
+            'status',
+            'checkin_at'
+        ])
+
+        now = timezone.now()
+
+        with patch(
+            'hotel.services.reservations.timezone.now',
+            return_value=now
+        ):
+
+            task = self.create_order()
+
+        self.assertEqual(
+            task.due_at,
+            now + timedelta(hours=2)
+        )
+
+    def test_order_forbidden_for_inactive_booking(self):
+
+        for status in [
+            Booking.Status.CANCELLED,
+            Booking.Status.COMPLETED
+        ]:
+
+            with self.subTest(status=status):
+
+                self.booking.status = status
+                self.booking.save(update_fields=['status'])
+
+                self.assertFalse(
+                    can_order_services(self.booking)
+                )
+
+                with self.assertRaises(ValidationError):
+                    self.create_order()
+
+    def test_cancellation_cancels_service_tasks(self):
+
+        task = self.create_order()
+
+        cancel_booking(
+            self.booking.pk,
+            self.user
+        )
+
+        task.refresh_from_db()
+
+        self.assertEqual(
+            task.status,
+            Task.Status.CANCELLED
+        )
+
+    def test_date_change_reschedules_service_tasks(self):
+
+        task = self.create_order()
+
+        new_arrival = self.arrival + timedelta(days=1)
+        new_departure = self.departure + timedelta(days=1)
+
+        quote = quote_room(
+            self.room,
+            new_arrival,
+            new_departure,
+            exclude_booking_id=self.booking.pk
+        )
+
+        change_booking_dates(
+            self.booking.pk,
+            self.user,
+            new_arrival,
+            new_departure,
+            booking_snapshot(self.booking),
+            quote_snapshot(quote),
+            uuid4().hex
+        )
+
+        task.refresh_from_db()
+
+        self.assertEqual(
+            task.due_at,
+            scheduled_checkin(new_arrival)
+        )
+
+        self.assertEqual(
+            task.status,
+            Task.Status.CREATED
         )

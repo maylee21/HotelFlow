@@ -10,7 +10,8 @@ from ..models import (
     Booking,
     Rate,
     BookingRateSegment,
-    Payment
+    Payment,
+    Task
 )
 
 from .pricing import expire_rates, calculate_stay
@@ -225,19 +226,34 @@ def create_direct_booking(
 
     return booking
 
-def cancellation_deadline(booking):
+def scheduled_checkin(arrival):
 
-    checkin_datetime = timezone.make_aware(
+    return timezone.make_aware(
         datetime.combine(
-            booking.arrival,
+            arrival,
             time(14, 0)
         )
     )
 
-    return checkin_datetime - timedelta(
-        hours=booking.cancel_hours
+def service_deadline(booking):
+
+    minimum_deadline = timezone.now() + timedelta(hours=2)
+
+    if booking.status == Booking.Status.CHECKED_IN:
+        return minimum_deadline
+
+    return max(
+        scheduled_checkin(booking.arrival),
+        minimum_deadline
     )
 
+def cancellation_deadline(booking):
+
+    return scheduled_checkin(
+        booking.arrival
+    ) - timedelta(
+        hours=booking.cancel_hours
+    )
 
 def can_cancel_booking(booking):
 
@@ -275,6 +291,16 @@ def cancel_booking(booking_id, actor):
         )
 
     full_refund(booking)
+
+    booking.tasks.filter(
+        service__isnull=False,
+        status__in=[
+            Task.Status.CREATED,
+            Task.Status.IN_PROGRESS
+        ]
+    ).update(
+        status=Task.Status.CANCELLED
+    )
 
     booking.status = Booking.Status.CANCELLED
 
@@ -383,6 +409,16 @@ def change_booking_dates(
     booking.rate_segments.all().delete()
 
     save_rate_segments(booking, quote)
+
+    booking.tasks.filter(
+        service__isnull=False,
+        status__in=[
+            Task.Status.CREATED,
+            Task.Status.IN_PROGRESS
+        ]
+    ).update(
+        due_at=service_deadline(booking)
+    )
 
     if old_total != new_total:
 

@@ -1,0 +1,40 @@
+{% extends 'hotel/base.html' %}
+
+{% block title %}Онлайн-регистрация — HotelFlow{% endblock %}
+
+{% block content %}
+<section class="dashboard">
+
+    <h1>Онлайн-регистрация</h1>
+
+    <p>Бронирование №{{ booking.pk }}</p>
+
+    <p>Номер: {{ booking.room.number }}</p>
+
+    <p>
+        Дата заезда:
+        {{ booking.arrival|date:"d.m.Y" }}
+    </p>
+
+    <form method="post" autocomplete="off">
+
+        {% csrf_token %}
+
+        {{ form.as_p }}
+
+        <div class="actions">
+
+            <button type="submit">
+                Подтвердить регистрацию
+            </button>
+
+            <a class="button-link button-secondary" href="{% url 'booking_detail' booking.pk %}">
+                Назад
+            </a>
+
+        </div>
+
+    </form>
+
+</section>
+{% endblock %}

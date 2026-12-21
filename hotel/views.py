@@ -19,7 +19,9 @@ from .forms import (
     RoomForm,
     RoomStatusForm,
     RateForm,
-    RoomSearchForm
+    RoomSearchForm,
+    PrecheckinForm,
+    ServiceOrderForm
 )
 from .decorators import role_required
 from .services.inventory import change_room_status
@@ -36,6 +38,19 @@ from .services.reservations import (
     change_booking_dates
 )
 
+from django.views.decorators.cache import never_cache
+
+from .services.precheckin import (
+    can_precheckin,
+    complete_precheckin
+)
+
+from .services.guest_services import (
+    can_order_services,
+    order_service
+)
+
+from .services.encryption import decrypt_document
 
 def register(request):
 
@@ -475,7 +490,12 @@ def booking_detail(request, booking_id):
         'segments': segments,
         'payments': payments,
         'cancellation_deadline': cancellation_deadline(booking),
-        'can_cancel': can_cancel_booking(booking)
+        'can_cancel': can_cancel_booking(booking),
+        'can_precheckin': can_precheckin(booking),
+        'can_order_services': can_order_services(booking),
+        'has_service_orders': booking.tasks.filter(
+            service__isnull=False
+        ).exists()
     })
 
 @role_required(User.Role.GUEST)
@@ -677,4 +697,203 @@ def booking_change(request, booking_id):
         'token': token,
         'difference': difference,
         'difference_amount': difference_amount
+    })
+
+@role_required(User.Role.GUEST)
+@never_cache
+def booking_precheckin(request, booking_id):
+
+    booking = get_object_or_404(
+        Booking,
+        pk=booking_id,
+        guest__user=request.user
+    )
+
+    if not can_precheckin(booking):
+
+        messages.error(
+            request,
+            'Онлайн-регистрация недоступна.'
+        )
+
+        return redirect(
+            'booking_detail',
+            booking_id=booking.pk
+        )
+
+    form = PrecheckinForm(
+        request.POST or None,
+        instance=booking.guest
+    )
+
+    if request.method == 'POST' and form.is_valid():
+
+        try:
+
+            complete_precheckin(
+                booking.pk,
+                request.user,
+                form.cleaned_data
+            )
+
+        except ValidationError as error:
+
+            form.add_error(None, error)
+
+        else:
+
+            messages.success(
+                request,
+                'Онлайн-регистрация успешно пройдена.'
+            )
+
+            return redirect(
+                'booking_detail',
+                booking_id=booking.pk
+            )
+
+    return render(request, 'hotel/booking_precheckin.html', {
+        'booking': booking,
+        'form': form
+    })
+
+@role_required(User.Role.GUEST)
+def booking_services(request, booking_id):
+
+    booking = get_object_or_404(
+        Booking,
+        pk=booking_id,
+        guest__user=request.user
+    )
+
+    can_order = can_order_services(booking)
+
+    form = ServiceOrderForm(request.POST or None)
+
+    if request.method == 'POST':
+
+        if not can_order:
+
+            messages.error(
+                request,
+                'Заказ дополнительных услуг недоступен.'
+            )
+
+            return redirect(
+                'booking_services',
+                booking_id=booking.pk
+            )
+
+        if form.is_valid():
+
+            try:
+
+                order_service(
+                    booking.pk,
+                    request.user,
+                    form.cleaned_data['service'].pk,
+                    form.cleaned_data['quantity']
+                )
+
+            except ValidationError as error:
+
+                form.add_error(None, error)
+
+            else:
+
+                messages.success(
+                    request,
+                    'Услуга успешно заказана.'
+                )
+
+                return redirect(
+                    'booking_services',
+                    booking_id=booking.pk
+                )
+
+    tasks = booking.tasks.filter(
+        service__isnull=False
+    ).select_related('service').order_by('created_at')
+
+    orders = []
+
+    for task in tasks:
+
+        orders.append({
+            'task': task,
+            'amount': task.quantity * task.unit_price
+        })
+
+    total = sum(
+        order['amount']
+        for order in orders
+        if order['task'].status != 'cancelled'
+    )
+
+    return render(request, 'hotel/booking_services.html', {
+        'booking': booking,
+        'form': form,
+        'can_order': can_order,
+        'orders': orders,
+        'total': total
+    })
+
+@role_required(User.Role.ADMIN)
+def admin_booking_list(request):
+
+    bookings = Booking.objects.select_related(
+        'guest',
+        'room',
+        'room__room_type'
+    ).order_by('arrival', 'pk')
+
+    return render(request, 'hotel/admin_booking_list.html', {
+        'bookings': bookings
+    })
+
+
+@role_required(User.Role.ADMIN)
+@never_cache
+def admin_booking_detail(request, booking_id):
+
+    booking = get_object_or_404(
+        Booking.objects.select_related(
+            'guest',
+            'room',
+            'room__room_type'
+        ),
+        pk=booking_id
+    )
+
+    document = None
+    document_error = None
+
+    if (
+        booking.precheckin_at
+        and booking.guest.document_data
+        and booking.status in [
+            Booking.Status.CONFIRMED,
+            Booking.Status.CHECKED_IN
+        ]
+    ):
+
+        try:
+
+            document = decrypt_document(
+                booking.guest.document_data
+            )
+
+        except ValidationError as error:
+
+            document_error = ' '.join(error.messages)
+
+    tasks = booking.tasks.filter(
+        service__isnull=False
+    ).select_related('service')
+
+    return render(request, 'hotel/admin_booking_detail.html', {
+        'booking': booking,
+        'document': document,
+        'document_error': document_error,
+        'tasks': tasks
     })

@@ -4,7 +4,7 @@ from django.contrib.auth.forms import (
     AuthenticationForm
 )
 from .services.pricing import validate_rate_period
-from .models import User, RoomType, Room, Rate
+from .models import User, RoomType, Room, Rate, Guest, Service
 from .services.reservations import validate_booking_dates
 
 
@@ -158,4 +158,95 @@ class RoomSearchForm(forms.Form):
             validate_booking_dates(arrival, departure)
 
         return data
-    
+
+class PrecheckinForm(forms.ModelForm):
+
+    passport_series = forms.RegexField(
+        regex=r'^[0-9]{4}$',
+        label='Серия паспорта',
+        error_messages={
+            'invalid': 'Серия паспорта должна содержать 4 цифры.'
+        }
+    )
+
+    passport_number = forms.RegexField(
+        regex=r'^[0-9]{6}$',
+        label='Номер паспорта',
+        error_messages={
+            'invalid': 'Номер паспорта должен содержать 6 цифр.'
+        }
+    )
+
+    consent = forms.BooleanField(
+        label='Согласие на обработку персональных данных',
+        required=True
+    )
+
+    class Meta:
+
+        model = Guest
+
+        fields = [
+            'full_name',
+            'email',
+            'phone',
+            'passport_series',
+            'passport_number',
+            'consent'
+        ]
+
+        labels = {
+            'full_name': 'ФИО',
+            'email': 'Контактный email',
+            'phone': 'Номер телефона'
+        }
+
+    def __init__(self, *args, **kwargs):
+
+        super().__init__(*args, **kwargs)
+
+        self.fields['full_name'].required = True
+        self.fields['email'].required = True
+        self.fields['phone'].required = True
+
+    def clean_phone(self):
+
+        phone = self.cleaned_data['phone']
+
+        digits = ''.join(
+            char for char in phone if char.isdigit()
+        )
+
+        if (
+            not 7 <= len(digits) <= 15
+            or any(
+                char not in '0123456789+()- '
+                for char in phone
+            )
+        ):
+            raise forms.ValidationError(
+                'Введите корректный номер телефона.'
+            )
+
+        return phone
+
+class ServiceChoiceField(forms.ModelChoiceField):
+
+    def label_from_instance(self, obj):
+
+        return f'{obj.name} — {obj.price} ₽'
+
+
+class ServiceOrderForm(forms.Form):
+
+    service = ServiceChoiceField(
+        queryset=Service.objects.filter(active=True),
+        label='Дополнительная услуга'
+    )
+
+    quantity = forms.IntegerField(
+        label='Количество',
+        min_value=1,
+        max_value=10,
+        initial=1
+    )

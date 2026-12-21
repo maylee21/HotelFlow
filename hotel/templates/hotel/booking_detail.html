@@ -77,6 +77,61 @@
         <p>Платежи отсутствуют.</p>
     {% endfor %}
 
+    <h2>Онлайн-регистрация</h2>
+
+    {% if booking.precheckin_at %}
+
+        <p>Онлайн-регистрация пройдена.</p>
+
+        <p>
+            Дата регистрации:
+            {{ booking.precheckin_at|date:"d.m.Y H:i" }}
+        </p>
+
+    {% else %}
+
+        <p>Онлайн-регистрация не пройдена.</p>
+
+    {% endif %}
+
+    {% if can_precheckin %}
+
+        <div class="actions">
+
+            <a class="button-link" href="{% url 'booking_precheckin' booking.pk %}">
+                {% if booking.precheckin_at %}
+                    Обновить данные
+                {% else %}
+                    Пройти онлайн-регистрацию
+                {% endif %}
+            </a>
+
+        </div>
+
+    {% endif %}
+
+    <h2>Дополнительные услуги</h2>
+
+    {% if can_order_services or has_service_orders %}
+
+        <div class="actions">
+
+            <a class="button-link" href="{% url 'booking_services' booking.pk %}">
+                {% if can_order_services %}
+                    Заказать услуги
+                {% else %}
+                    Просмотреть заказанные услуги
+                {% endif %}
+            </a>
+
+        </div>
+
+    {% else %}
+
+        <p>Заказ дополнительных услуг недоступен.</p>
+
+    {% endif %}
+
     {% if booking.status == 'confirmed' %}
 
         <h2>Условия отмены бронирования</h2>

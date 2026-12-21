@@ -1,0 +1,99 @@
+{% extends 'hotel/base.html' %}
+
+{% block title %}Дополнительные услуги — HotelFlow{% endblock %}
+
+{% block content %}
+<section class="dashboard">
+
+    <h1>Дополнительные услуги</h1>
+
+    <p>Бронирование №{{ booking.pk }}</p>
+    <p>Номер: {{ booking.room.number }}</p>
+
+    {% if can_order %}
+
+        <h2>Заказать услугу</h2>
+
+        <form method="post">
+
+            {% csrf_token %}
+
+            {{ form.as_p }}
+
+            <button type="submit">
+                Заказать
+            </button>
+
+        </form>
+
+    {% else %}
+
+        <p>Заказ дополнительных услуг недоступен.</p>
+
+    {% endif %}
+
+    <h2>Заказанные услуги</h2>
+
+    <div class="table-container">
+
+        <table>
+
+            <thead>
+                <tr>
+                    <th>Услуга</th>
+                    <th>Количество</th>
+                    <th>Цена</th>
+                    <th>Сумма</th>
+                    <th>Статус</th>
+                </tr>
+            </thead>
+
+            <tbody>
+
+                {% for order in orders %}
+
+                    <tr>
+                        <td>{{ order.task.service.name }}</td>
+                        <td>{{ order.task.quantity }}</td>
+                        <td>{{ order.task.unit_price }} ₽</td>
+                        <td>{{ order.amount }} ₽</td>
+
+                        <td>
+                            <span class="status status-{{ order.task.status }}">
+                                {{ order.task.get_status_display }}
+                            </span>
+                        </td>
+                    </tr>
+
+                {% empty %}
+
+                    <tr>
+                        <td colspan="5">
+                            Дополнительные услуги не заказаны.
+                        </td>
+                    </tr>
+
+                {% endfor %}
+
+            </tbody>
+
+        </table>
+
+    </div>
+
+    <div class="room-price">
+        Стоимость услуг: {{ total }} ₽
+    </div>
+
+    <p>Стоимость услуг учитывается отдельно от оплаты проживания.</p>
+
+    <div class="actions">
+
+        <a class="button-link button-secondary" href="{% url 'booking_detail' booking.pk %}">
+            Назад к бронированию
+        </a>
+
+    </div>
+
+</section>
+{% endblock %}
